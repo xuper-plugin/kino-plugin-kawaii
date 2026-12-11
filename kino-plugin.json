@@ -1,0 +1,83 @@
+{
+  "id": "kawaii",
+  "name": "Kawaii Animes",
+  "version": "0.1.0",
+  "apiVersion": 35,
+  "entry": "plugin.js",
+  "icon": "icon.png",
+  "description": "Catalogo de anime en un solo lugar, con catalogo offline que se actualiza solo. En preparacion.",
+  "author": "xuper-plugin",
+  "discoverable": false,
+  "categories": [
+    "series"
+  ],
+  "color": "#FF5C9E",
+  "capabilities": [
+    "home",
+    "browse",
+    "search",
+    "resolve",
+    "episodes",
+    "screen",
+    "catalog",
+    "storageLarge",
+    "vault",
+    "identity"
+  ],
+  "catalogLarge": true,
+  "hosts": [
+    "github.com",
+    "release-assets.githubusercontent.com",
+    "objects.githubusercontent.com",
+    "image.tmdb.org"
+  ],
+  "streamHosts": "any",
+  "section": {
+    "label": "Kawaii Animes",
+    "labelEn": "Kawaii Animes"
+  },
+  "theme": {
+    "accent": "#FF5C9E",
+    "onAccent": "#000000",
+    "background": "#0F0A12",
+    "surface": "#1E1424",
+    "highlight": "#FFC2DE"
+  },
+  "screen": {
+    "label": "Kawaii Animes",
+    "labelEn": "Kawaii Animes",
+    "icon": "movie",
+    "menuOpens": "screen",
+    "opensFrom": [
+      "menu",
+      "settings"
+    ],
+    "settingsButton": {
+      "label": "Abrir plugin",
+      "labelEn": "Open plugin"
+    },
+    "settingsIn": "both"
+  },
+  "setup": {
+    "route": "setup"
+  },
+  "settings": [
+    {
+      "key": "indexStatus",
+      "type": "status",
+      "label": "Indice",
+      "labelEn": "Index"
+    }
+  ],
+  "secrets": {
+    "constKey": {
+      "seal": "kino-sealed:v1:doOCyX2Y4Hdd0iXlNkbcJfCkFiOnX8uLaS87nQ9PcH_nGQ6UwlcGszhVJ126OR1PUFmHZRDkcBZdIDX9eG6kr3CuvlszYl0YuBvuA8oT_a86VbQx1622YfP2VFHMM9836I-_jrJQ5U2oSuLF7ZVEqp89ARZomm7XdgHJuw",
+      "use": "cipher-key",
+      "encoding": "hex"
+    }
+  },
+  "signature": {
+    "authorKey": "6e1ea7e79baad6143df51bb913704444d3da3c99fb9b17bc74fbfdc9d1ab3e75",
+    "value": "7c1f3a0092f6482b74717a7c09f22807735ee4d75184728b77bd9c9e413850f0faf86a7d8f6267f6f9cdd085ec697ee6710a441584f104c63021c716c7940008"
+  }
+}
