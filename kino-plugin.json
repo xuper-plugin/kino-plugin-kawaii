@@ -5,9 +5,9 @@
   "apiVersion": 37,
   "entry": "plugin.js",
   "icon": "icon.png",
-  "description": "Catalogo de anime en un solo lugar, con catalogo offline que se actualiza solo. En preparacion.",
+  "description": "Kawaii Animes: catálogo completo de anime con descarga offline automática.",
   "author": "xuper-plugin",
-  "discoverable": false,
+  "discoverable": true,
   "categories": [
     "series"
   ],
