@@ -1,5 +1,5 @@
 // Entry de Kawaii. Estructura calcada de Megavideo.
-import { step, status, getCatalogKey, markRefreshDue } from "./catalog/import.js";
+import { step, status, getCatalogKey, markRefreshDue, getRecentS, getGenres } from "./catalog/sync.js";
 import { readHome, loadHome, homeStale } from "./data/home.js";
 import { homeView } from "./ui/home.js";
 const nope = (m) => { throw kino.error("not_found", m || "not_implemented"); };
@@ -28,22 +28,26 @@ function card(record) {
 const GENRE_MAP = { accion: "Acción", comedia: "Comedia", romance: "Romance", fantasia: "Fantasía" };
 
 export async function home() {
-  if (await kino.catalog.count() === 0) return [];
+  const st = status();
+  if (!st.usable) return [];
   const rows = [];
 
-  // Fila "Recientes"
-  const { items: recAll } = await kino.catalog.search({ q: "", limit: 20, order: "newest" });
-  const recent = recAll.filter(isTitleRec).map(card);
-  if (recent.length) rows.push({ id: "browse.recent", title: "Recientes", ref: "browse:recent", items: recent });
+  // Recientes: los primeros 20 de la lista recentS (ya ordenados más nuevos primero)
+  const recentIds = getRecentS().slice(0, 20);
+  if (recentIds.length) {
+    const recs = await kino.catalog.get(recentIds.map(id => `t:${id}`));
+    const recent = recs.filter(r => r && isTitleRec(r)).map(card);
+    if (recent.length) rows.push({ id: "browse.recent", title: "Recientes", ref: "browse:recent", items: recent });
+  }
 
-  // Filas por género — pool de los 100 más nuevos (maxSearchLimit) para filtrar en memoria
-  const { items: pool } = await kino.catalog.search({ q: "", limit: 100, order: "newest" });
-  const titlePool = pool.filter(isTitleRec);
-  for (const [slug, name] of Object.entries(GENRE_MAP)) {
-    const items = titlePool
-      .filter(r => Array.isArray(r.data?.genres) && r.data.genres.some(g => g.toLowerCase() === name.toLowerCase()))
-      .slice(0, 10).map(card);
-    if (items.length) rows.push({ id: "browse.genre." + slug, title: name, ref: "browse:genre:" + slug, items });
+  // Filas por género desde la lista almacenada (clave = slug, e.g. "accion")
+  const genres = getGenres();
+  for (const [slug, label] of Object.entries(GENRE_MAP)) {
+    const genreIds = (genres[slug] ?? []).slice(0, 10);
+    if (!genreIds.length) continue;
+    const recs = await kino.catalog.get(genreIds.map(id => `t:${id}`));
+    const items = recs.filter(r => r && isTitleRec(r)).map(card);
+    if (items.length) rows.push({ id: "browse.genre." + slug, title: label, ref: "browse:genre:" + slug, items });
   }
   return rows;
 }
@@ -52,21 +56,24 @@ export async function browse(ref, cursor) {
   const offset = cursor ? parseInt(cursor, 10) || 0 : 0;
 
   if (ref === "browse:recent") {
-    const { items, total } = await kino.catalog.search({ q: "", limit: PAGE, offset, order: "newest" });
-    const page = items.filter(isTitleRec).map(card);
-    const next = offset + PAGE < total ? String(offset + PAGE) : undefined;
-    return { items: page, next };
+    const allIds = getRecentS();
+    const page = allIds.slice(offset, offset + PAGE);
+    if (!page.length) return { items: [], next: undefined };
+    const recs = await kino.catalog.get(page.map(id => `t:${id}`));
+    const items = recs.filter(r => r && isTitleRec(r)).map(card);
+    const next = offset + PAGE < allIds.length ? String(offset + PAGE) : undefined;
+    return { items, next };
   }
 
   if (ref.startsWith("browse:genre:")) {
     const slug = ref.slice("browse:genre:".length);
-    const name = GENRE_MAP[slug] || slug;
-    // cursor = raw catalog offset; fetch 100 at a time and filter by genre
-    const { items: all } = await kino.catalog.search({ q: "", limit: 100, offset, order: "newest" });
-    const items = all.filter(isTitleRec)
-      .filter(r => Array.isArray(r.data?.genres) && r.data.genres.some(g => g.toLowerCase() === name.toLowerCase()))
-      .map(card);
-    const next = all.length === 100 ? String(offset + 100) : undefined;
+    // genres list stores ids by slug; paginate using offset into that id list
+    const allIds = (getGenres()[slug] ?? []);
+    const page = allIds.slice(offset, offset + PAGE);
+    if (!page.length) return { items: [], next: undefined };
+    const recs = await kino.catalog.get(page.map(id => `t:${id}`));
+    const items = recs.filter(r => r && isTitleRec(r)).map(card);
+    const next = offset + PAGE < allIds.length ? String(offset + PAGE) : undefined;
     return { items, next };
   }
 
@@ -74,7 +81,7 @@ export async function browse(ref, cursor) {
 }
 
 export async function search(query) {
-  if (await kino.catalog.count() === 0) return [];
+  if (!status().usable) return [];
   const offset = query.cursor ? parseInt(query.cursor, 10) || 0 : 0;
   const { items } = await kino.catalog.search({ q: query.q, limit: 50, offset });
   return items.filter(isTitleRec).map(card);
@@ -192,14 +199,14 @@ function progressView(st, timer) {
 
 export async function screen(arg) {
   const c = arg && typeof arg === "object" ? arg : {};
-  const st = await status();
+  const st = status();
   const timer = { ms: 1000, event: "syncTick" };
 
-  if (!st.ready) {
+  if (!st.usable) {
     return progressView(st, timer);
   }
 
-  // Catalog is ready: show home (use cached data or load now)
+  // Catalog is usable (at least part 0 imported): show home
   let data = readHome();
   if (!data || homeStale()) {
     try { data = await loadHome(); } catch { /* catalog might be empty; show empty home */ }
@@ -237,7 +244,7 @@ export async function screenEvent(ev) {
         return { state: { syncing: true, progress: r.progress, label: r.label, catalogKey } };
       }
       case "refreshCatalog":
-        try { await markRefreshDue(); } catch { /* storage refused */ }
+        try { markRefreshDue(); } catch { /* storage refused */ }
         return { state: { syncing: true, catalogKey: undefined } };
       default:
         return {};
@@ -250,7 +257,7 @@ export async function screenEvent(ev) {
 
 /** Cheap status check: ready once catalog has at least one import completed. */
 export async function setupStatus() {
-  const st = await status();
+  const st = status();
   if (st.ready) return { ready: true, label: "Catálogo al día" };
   const label = st.label || (st.importing ? "Importando catálogo…" : "Sin catálogo");
   const out = { ready: false, label };
@@ -274,4 +281,4 @@ export async function section() {
   return { rows, hero };
 }
 
-export async function settingsStatus(key) { return null; }
+export async function settingsStatus(_key) { return null; }
