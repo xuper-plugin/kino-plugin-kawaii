@@ -2,7 +2,7 @@
   "id": "kawaii",
   "name": "Kawaii Animes",
   "version": "0.1.0",
-  "apiVersion": 35,
+  "apiVersion": 37,
   "entry": "plugin.js",
   "icon": "icon.png",
   "description": "Catalogo de anime en un solo lugar, con catalogo offline que se actualiza solo. En preparacion.",
