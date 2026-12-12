@@ -1,38 +1,78 @@
-// Home data for the own screen: the same rows as home(), cached in memory and storage.
-// `v` is the import state the copy was read at: a copy read mid-import is re-read once more parts are in.
-import { homeRows } from "./rows.js";
+// What the Kawaii screen draws (the shape MegaVideo's Cine UI reads): the rows, the newest titles with a backdrop (the hero's
+// fallback) and each card's first genre and languages. Read from the home file when there is one (it comes before the
+// catalog), else from the local catalog. The screen is a pure view, so the data is loaded by an event (loadHome), kept in
+// memory and as a copy in kino.storage, and read back synchronously (readHome).
+import { readHomeFile, homeFileSha } from "../catalog/home.js";
+import { status } from "../catalog/sync.js";
+import { homeFileCard, homeRows as catalogRows } from "./rows.js";
 
 const KEY = "kawaii:ui:home";
-const MAX_AGE_MS = 10 * 60 * 1000; // 10 min; a copy older than this is re-read
+const MAX_AGE_MS = 10 * 60 * 1000; // a copy older than this is read again (the one on show stays until the new one is in)
 
-let memo = /** @type {{ at: number, v: string, rows: any[] } | null} */ (null);
+/** The home file's row ids → the ids MegaVideo's UI modules read (home.1 Top 10, home.4 Nuevos capítulos, home.5 Estrenos). */
+export function rowIdOf(id) {
+  if (id === "trend") return "home.1";
+  if (id === "new") return "home.4";
+  if (id === "premieres") return "home.5";
+  if (id.startsWith("genre.")) return "cat." + id.slice(6);
+  const m = /^kind\.(movie|series)\.(.+)$/.exec(id);
+  if (m) return `sec.${m[1] === "movie" ? "m" : "s"}.${m[2]}`;
+  return id;
+}
 
-/** Home data in memory, or the stored copy, or null. Synchronous. */
+/** @typedef {{ id: string, title: string, titleEn?: string, ref?: string, items: any[] }} HomeRow */
+/** @typedef {{ at: number, src: "file"|"catalog", sha: string, v: string, rows: HomeRow[], fresh: any[], genre: Record<string,string>, lang: Record<string,string> }} HomeData */
+
+let memo = /** @type {HomeData | null} */ (null);
+
+/** What catalog-read data depends on: the import's progress (more parts in, more rows). */
+const catalogV = () => { const st = status(); return st.ready ? "ready" : String(st.progress); };
+
+/** The home data in memory, else the kept copy, else null. Synchronous: the screen calls it. */
 export function readHome() {
   if (memo) return memo;
   try {
-    const v = kino.storage.get(KEY);
-    if (v) {
-      const d = JSON.parse(v);
-      if (d && Array.isArray(d.rows)) { memo = d; return memo; }
-    }
+    const d = JSON.parse(kino.storage.get(KEY) || "null");
+    if (d && Array.isArray(d.rows) && Array.isArray(d.fresh)) memo = d;
   } catch { /* no storage */ }
-  return null;
+  return memo;
 }
 
-/** True when the home data must be re-read (none, too old, or read at another import state `v`). */
-export function homeStale(v) {
+/** The data has to be read again: none yet, too old, a new home file, or catalog rows read at another point of the import. */
+export function homeStale() {
   const d = readHome();
-  return !d || d.v !== v || Date.now() - Number(d.at) > MAX_AGE_MS;
+  if (!d || Date.now() - Number(d.at) > MAX_AGE_MS) return true;
+  const sha = homeFileSha();
+  if (d.src === "file") return d.sha !== sha;
+  return sha !== "" || d.v !== catalogV();
 }
 
-/** Load the home rows from kino.catalog and cache them. */
-export async function loadHome(v) {
-  const data = { at: Date.now(), v, rows: await homeRows() };
+/** Reads the rows (home file, else catalog), keeps them and returns them. */
+export async function loadHome() {
+  const file = readHomeFile();
+  let rows, src;
+  if (file) {
+    src = "file";
+    rows = file.rows.map((r) => ({ id: rowIdOf(r.id), title: r.title, titleEn: r.titleEn || r.title, ...(r.ref ? { ref: r.ref } : {}), items: r.items.map(homeFileCard) }));
+  } else {
+    src = "catalog";
+    rows = (await catalogRows()).map((r) => ({ ...r, id: r.id === "browse.recent" ? "recent" : r.id.replace(/^browse\.genre\./, "cat.") }));
+  }
+  const first = rows.find((r) => r.id === "home.4") || rows.find((r) => r.id === "recent");
+  const fresh = (first ? first.items : []).filter((c) => c.backdrop);
+  const genre = {}, lang = {};
+  const raw = new Map(file ? file.rows.flatMap((r) => r.items.map((c) => [c.id, c])) : []);
+  for (const c of rows.flatMap((r) => r.items)) {
+    if (c.genres && c.genres[0]) genre[c.id] = c.genres[0];
+    const l = raw.get(c.id)?.langs;
+    if (l) lang[c.id] = l;
+  }
+  /** @type {HomeData} */
+  const data = { at: Date.now(), src, sha: homeFileSha(), v: src === "catalog" ? catalogV() : "", rows, fresh, genre, lang };
   memo = data;
-  try { kino.storage.set(KEY, JSON.stringify(data)); } catch { /* storage refused */ }
+  try { kino.storage.set(KEY, JSON.stringify(data)); } catch { /* storage refused: the copy in memory is all there is */ }
   return data;
 }
 
-/** Forget in-memory data (for tests / reinstall). */
+/** Forgets what is in memory (tests). */
 export function resetHome() { memo = null; }

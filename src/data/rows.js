@@ -30,6 +30,22 @@ export function card(record) {
   };
 }
 
+/** A Kino card from a home-file card (the generator's: TMDB paths, `badge`). */
+export function homeFileCard(c) {
+  return {
+    id: c.id,
+    ref: "s:" + c.id,
+    title: c.title,
+    kind: c.kind === "movie" ? "movie" : "series",
+    year: Number(c.year) || undefined,
+    poster: img(c.poster, "w342"),
+    backdrop: img(c.backdrop, "w1280"),
+    overview: c.overview || undefined,
+    genres: Array.isArray(c.genres) && c.genres.length ? c.genres : undefined,
+    ...(c.badge ? { badges: [c.badge] } : {}),
+  };
+}
+
 /** Cards for these title ids, in order (at most 500: one kino.catalog.get). */
 export async function cards(ids) {
   if (!ids.length) return [];
