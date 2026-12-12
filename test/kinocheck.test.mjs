@@ -42,3 +42,20 @@ for (const [name, ctx] of CASES) {
     assert.deepEqual(dropped, []);
   });
 }
+
+for (const [name, ctx, supporter] of [
+  ["paywall phone", { device: "phone", caps: [], state: {} }, false],
+  ["paywall tv", { device: "tv", caps: [], state: {} }, false],
+  ["gate", { device: "phone", caps: [], state: { progress: 0.4, label: "Importando catálogo: parte 2 de 5…" } }, true],
+  ["gate failed", { device: "phone", caps: [], state: { syncFailed: true } }, true],
+]) {
+  test("Kino keeps every node: " + name, async () => {
+    resetHome(); resetHomeFile(); clearTreeCache();
+    if (!supporter) globalThis.__realSupporter = true;
+    try {
+      kinoWith();
+      const tree = await P.screen(ctx);
+      assert.deepEqual(checkScreenTree(tree, "es", undefined, { apiVersion: 37 }).dropped, []);
+    } finally { delete globalThis.__realSupporter; }
+  });
+}

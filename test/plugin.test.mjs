@@ -120,5 +120,5 @@ test("the Home's reload also looks for a new catalog, and its import runs behind
 test("the first seconds' gate says the catalog is being prepared, never 'Sin catálogo'", async () => {
   kinoWith();
   const gate = await P.screen(PHONE());
-  assert.equal(find(gate, "gate-label").text, "Preparando el catálogo…");
+  assert.equal(find(gate, "gateBar").labelText, "Preparando el catálogo…");
 });

@@ -1267,10 +1267,99 @@ function exploreTree({ ex, genres, items, total, now = Date.now(), ctx }) {
   };
 }
 
+// src/paywall.js
+var KOFI = "https://ko-fi.com/xuperplugins";
+var CAFECITO = "https://cafecito.app/xuperpluginx";
+var BLOCKED = { es: "Abre Kawaii Animes desde el men\xFA de Kino para empezar.", en: "Open Kawaii Animes from Kino's menu to start." };
+var isEs = () => {
+  try {
+    return !/^en/i.test(String(kino.lang || ""));
+  } catch {
+    return true;
+  }
+};
+var isSupporter = () => {
+  try {
+    return !!kino.storage.get("supporter");
+  } catch {
+    return false;
+  }
+};
+var enter = () => kino.storage.set("supporter", JSON.stringify({ at: Date.now() }));
+var T2 = {
+  es: {
+    title: "Kawaii Animes es especial",
+    body: "A diferencia de otros plugins, Kawaii Animes funciona con un servidor propio que busca, revisa y mantiene al d\xEDa miles de animes y sus cap\xEDtulos para que siempre encuentres un servidor que cargue. Ese servidor cuesta dinero cada mes.",
+    pitch: "Apoyar es voluntario: si Kawaii te sirve, con lo que quieras, desde 1 d\xF3lar, nos ayudas a mantenerlo vivo para ti y para todos.",
+    support: "\xBFQuieres apoyar?",
+    kofi: "\u2615 Apoyar en Ko-fi",
+    cafecito: "\u2615 Apoyar en Cafecito",
+    scan: "O escanea el c\xF3digo con tu celular:",
+    enter: "Ingresar",
+    enterHint: "Puedes entrar ahora, apoyes o no."
+  },
+  en: {
+    title: "Kawaii Animes is special",
+    body: "Unlike other plugins, Kawaii Animes runs on its own server that searches, checks and keeps thousands of anime and their episodes up to date so you can always find a server that loads. That server costs money every month.",
+    pitch: "Support is voluntary: if Kawaii is useful to you, any amount from 1 dollar helps keep it alive for you and everyone.",
+    support: "Want to support?",
+    kofi: "\u2615 Support on Ko-fi",
+    cafecito: "\u2615 Support on Cafecito",
+    scan: "Or scan the code with your phone:",
+    enter: "Enter",
+    enterHint: "You can come in now, whether you support or not."
+  }
+};
+function paywallView(ctx) {
+  const tv = ctx && ctx.device === "tv";
+  const w = isEs() ? T2.es : T2.en;
+  const tvKids = [
+    { type: "Text", key: "pwSupport", style: "h4", bold: true, textAlign: "center", text: T2.es.support, textEn: T2.en.support },
+    { type: "Text", key: "pwPitch", style: "p", textAlign: "center", text: T2.es.pitch, textEn: T2.en.pitch },
+    { type: "ElevatedButton", key: "pwEnter", autofocus: true, labelText: T2.es.enter, labelTextEn: T2.en.enter, onPressed: "pwEnter" },
+    { type: "Text", key: "pwScan", style: "caption", color: "muted", textAlign: "center", text: w.scan },
+    { type: "Row", key: "pwQrs", mainAxisAlignment: "center", gap: 24, children: [
+      { type: "Column", key: "pwQrK", crossAxisAlignment: "center", gap: 4, children: [
+        { type: "QrImage", key: "pwQr", value: KOFI, size: "medium" },
+        { type: "Text", key: "pwUrl", style: "caption", color: "muted", text: "Ko-fi" }
+      ] },
+      { type: "Column", key: "pwQrC", crossAxisAlignment: "center", gap: 4, children: [
+        { type: "QrImage", key: "pwQr2", value: CAFECITO, size: "medium" },
+        { type: "Text", key: "pwUrl2", style: "caption", color: "muted", text: "Cafecito" }
+      ] }
+    ] }
+  ];
+  const children = [
+    { type: "Text", key: "pwMark", style: "h3", bold: true, color: "primary", textAlign: "center", text: "KAWAII", textEn: "KAWAII" },
+    { type: "Text", key: "pwTitle", style: "h2", bold: true, textAlign: "center", text: T2.es.title, textEn: T2.en.title },
+    { type: "Text", key: "pwBody", style: "p", textAlign: "center", text: T2.es.body, textEn: T2.en.body },
+    { type: "Card", key: "pwSupportCard", variant: "outlined", children: [{ type: "Column", key: "pwSupportIn", padding: 16, gap: 12, crossAxisAlignment: "center", children: [
+      { type: "Text", key: "pwSupport", style: "h4", bold: true, textAlign: "center", text: T2.es.support, textEn: T2.en.support },
+      { type: "Text", key: "pwPitch", style: "p", textAlign: "center", text: T2.es.pitch, textEn: T2.en.pitch },
+      { type: "ElevatedButton", key: "pwKofi", labelText: T2.es.kofi, labelTextEn: T2.en.kofi, onPressed: "pwKofi" },
+      { type: "ElevatedButton", key: "pwCafecito", labelText: T2.es.cafecito, labelTextEn: T2.en.cafecito, onPressed: "pwCafecito" }
+    ] }] },
+    { type: "ElevatedButton", key: "pwEnter", labelText: T2.es.enter, labelTextEn: T2.en.enter, onPressed: "pwEnter" },
+    { type: "Text", key: "pwEnterHint", style: "caption", color: "muted", textAlign: "center", text: T2.es.enterHint, textEn: T2.en.enterHint }
+  ];
+  return {
+    type: "Scaffold",
+    appBar: {
+      type: "AppBar",
+      title: "Kawaii Animes",
+      mergeWithKinoBar: true,
+      dense: true,
+      leading: { type: "IconButton", icon: "close", onPressed: "close_screen", labelText: "Cerrar", labelTextEn: "Close" }
+    },
+    body: { type: "SingleChildScrollView", key: "paywall", children: [{ type: "Column", key: "pwCol", crossAxisAlignment: "center", padding: 24, gap: 16, children: tv ? tvKids : children }] }
+  };
+}
+
 // src/plugin.js
 var PAGE = 20;
 var animeIdOf = (ref) => String(ref).split(":")[1] ?? "";
 async function home() {
+  if (!isSupporter()) return [];
   let d = readHome();
   if ((!d || homeStale()) && (readHomeFile() || status().usable)) d = await loadHome();
   if (!d) return [];
@@ -1298,7 +1387,8 @@ async function browse(ref, cursor) {
   return { items, next: offset + PAGE < ids.length ? String(offset + PAGE) : void 0 };
 }
 async function search(query) {
-  if (!status().usable) return [];
+  if (!isSupporter()) return [];
+  if (!status().ready) return [];
   const offset = query.cursor ? parseInt(query.cursor, 10) || 0 : 0;
   const { items } = await kino.catalog.search({ q: query.q, limit: 50, offset });
   return items.filter(isTitleRec).map(card);
@@ -1374,6 +1464,7 @@ async function viaResolver(embed) {
   return { url: s.url, ...Object.keys(headers).length ? { headers } : {} };
 }
 async function resolve(ref) {
+  if (!isSupporter()) throw kino.error("permission_denied", "Kawaii opens from its screen first", { userMessage: isEs() ? BLOCKED.es : BLOCKED.en });
   const out = await resolveStream(ref);
   try {
     const { animeId, epRef } = parseRef(ref);
@@ -1420,24 +1511,65 @@ async function resolveStream(ref) {
   }
   throw kino.error("unavailable", "no server gave a stream", { userMessage: "Ning\xFAn servidor respondi\xF3. Prueba m\xE1s tarde." });
 }
-function progressView(st, timer) {
-  const label = st.importing && st.label ? st.label : "Preparando el cat\xE1logo\u2026";
-  const body = {
-    type: "Column",
-    key: "gate-body",
-    crossAxisAlignment: "center",
-    mainAxisAlignment: "center",
-    gap: 16,
-    children: [
-      { type: "LinearProgressIndicator", key: "gate-bar", ...st.importing && st.progress != null ? { value: st.progress } : {} },
-      { type: "Text", key: "gate-label", text: label, textEn: label, style: "p", textAlign: "center" }
+var G = {
+  es: {
+    intro: "Todo el anime en un solo cat\xE1logo: cap\xEDtulos en latino, castellano y subtitulado.",
+    preparing: (pct) => `Preparando el cat\xE1logo\u2026 ${pct} %`,
+    start: "Preparando el cat\xE1logo\u2026",
+    keep: "Solo la primera vez: deja esta pantalla abierta mientras se prepara.",
+    retry: "Reintentar",
+    failed: "No se pudo preparar el cat\xE1logo; reintenta."
+  },
+  en: {
+    intro: "All the anime in a single catalog: episodes in Latin Spanish, Castilian and subtitled.",
+    preparing: (pct) => `Preparing the catalog\u2026 ${pct} %`,
+    start: "Preparing the catalog\u2026",
+    keep: "Only the first time: keep this screen open while it gets ready.",
+    retry: "Retry",
+    failed: "The catalog could not be prepared; try again."
+  }
+};
+var gen2 = (state) => {
+  const n = Math.trunc(Number(state && state.syncGen));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+var syncEvent = (state) => gen2(state) > 0 ? `syncTick.${gen2(state)}` : "syncTick";
+var isSyncTick = (name) => /^syncTick(\.\d+)?$/.test(String(name));
+function gateView(state, timer) {
+  const p = Math.min(1, Math.max(0, Number(state.progress ?? status().progress) || 0));
+  const pct = Math.floor(p * 100);
+  const bar = p > 0 ? { type: "LinearProgressIndicator", key: "gateBar", value: p, labelText: G.es.preparing(pct), labelTextEn: G.en.preparing(pct) } : { type: "LinearProgressIndicator", key: "gateBar", labelText: G.es.start, labelTextEn: G.en.start };
+  const t = (key, k, style, extra = {}) => ({ type: "Text", key, text: G.es[k], textEn: G.en[k], style, color: "muted", textAlign: "center", ...extra });
+  const children = [
+    { type: "Text", key: "gateMark", style: "h3", bold: true, color: "primary", textAlign: "center", text: "KAWAII", textEn: "KAWAII" },
+    t("gateIntro", "intro", "p"),
+    ...state.syncFailed ? [t("gateFailed", "failed", "p", { color: void 0 }), { type: "ElevatedButton", key: "gateRetry", labelText: G.es.retry, labelTextEn: G.en.retry, onPressed: "download" }] : [
+      { type: "Card", key: "gateCard", variant: "filled", children: [{ type: "Column", key: "gateCardIn", padding: 16, gap: 12, children: [
+        bar,
+        ...state.label ? [{ type: "Text", key: "gateLabel", text: String(state.label), textEn: String(state.label), style: "caption", color: "muted", textAlign: "center" }] : []
+      ] }] },
+      t("gateKeep", "keep", "caption"),
+      { type: "TextButton", key: "gateRetry", labelText: G.es.retry, labelTextEn: G.en.retry, onPressed: "download" }
     ]
+  ];
+  return {
+    type: "Scaffold",
+    key: "gate-root",
+    appBar: {
+      type: "AppBar",
+      title: "Kawaii Animes",
+      mergeWithKinoBar: true,
+      dense: true,
+      leading: { type: "IconButton", icon: "close", onPressed: "close_screen", labelText: "Cerrar", labelTextEn: "Close" }
+    },
+    body: { type: "Column", key: "gate", mainAxisAlignment: "center", crossAxisAlignment: "center", padding: 32, gap: 32, children },
+    ...state.syncFailed ? {} : { every: timer }
   };
-  return { type: "Scaffold", key: "gate-root", body, every: timer };
 }
-function importFlags() {
+function importFlags(progress) {
   const st = status();
-  return { importing: !st.ready && st.usable && !st.updating, importPct: Math.round((st.progress || 0) * 100), updating: !!st.updating };
+  const p = Number.isFinite(progress) ? progress : st.progress || 0;
+  return { importing: !st.ready && st.usable && !st.updating, importPct: Math.min(99, Math.floor(p * 100)), updating: !!st.updating };
 }
 var exGenres = () => GENRES.map(([slug2]) => slug2);
 var exState = (state) => exOf(state && state.ex, exGenres());
@@ -1469,10 +1601,11 @@ function settingsView(c) {
 async function screen(arg) {
   const c = arg && typeof arg === "object" ? arg : {};
   const state = c.state || {};
-  const st = status();
-  const timer = { ms: 1e3, event: "syncTick" };
-  if (!readHomeFile() && !st.usable) return progressView(st, timer);
   const route = c.route && c.route.name;
+  if (route !== "settings" && !isSupporter()) return paywallView(c);
+  const st = status();
+  const timer = { ms: 1e3, event: syncEvent(state) };
+  if (!readHomeFile() && !st.usable) return gateView(state, timer);
   let tree;
   if (route === "settings") tree = settingsView(c);
   else if (route === "explore") tree = await exView(c);
@@ -1499,7 +1632,8 @@ function navigate(ev, section2) {
   return route ? { ...out, route: { pop: true } } : out;
 }
 async function screenEvent(ev) {
-  const name = ev && (ev.name != null ? ev.name : ev.event != null ? ev.event : ev.type);
+  const raw = ev && (ev.name != null ? ev.name : ev.event != null ? ev.event : ev.type);
+  const name = isSyncTick(raw) ? "syncTick" : raw;
   const state = ev && ev.state || {};
   try {
     if (isHomeTick(name)) {
@@ -1538,7 +1672,7 @@ async function screenEvent(ev) {
           }
           return { state: { syncing: false, syncFailed: true, ...importFlags() } };
         }
-        return { state: { syncing: !r.done, syncFailed: false, progress: r.progress, label: r.label, ...importFlags(), ...homeStale() ? { homeLoad: true } : {} } };
+        return { state: { syncing: !r.done, syncFailed: false, progress: r.progress, label: r.label, ...importFlags(r.progress), ...homeStale() ? { homeLoad: true } : {} } };
       }
       case "refreshCatalog":
         try {
@@ -1550,6 +1684,16 @@ async function screenEvent(ev) {
         const pct = Math.min(99, Math.round((status().progress || 0) * 100));
         return { toast: { text: `Espera a que termine de importarse el cat\xE1logo (${pct} %). La b\xFAsqueda se activa al terminar.`, textEn: `Wait for the catalog to finish importing (${pct} %). Search turns on when it finishes.`, role: "info" } };
       }
+      case "pwKofi":
+      case "pwCafecito":
+        return { go: { url: { href: name === "pwKofi" ? KOFI : CAFECITO, title: "Kawaii Animes" } } };
+      case "pwEnter":
+        if (!isSupporter()) enter();
+        return { state: { ready: true, homeLoad: true } };
+      case "open":
+        return isSupporter() ? {} : { state: {}, focus: "pwEnter" };
+      case "download":
+        return { state: { syncing: true, syncFailed: false, syncGen: gen2(state) + 1 } };
       case "openSettings":
         return { route: { push: "settings" } };
       case "back":

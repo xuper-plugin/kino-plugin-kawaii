@@ -10,6 +10,7 @@ import { sectionTree } from "./ui/section.js";
 import { menuView, fromOf } from "./ui/menu.js";
 import { exOf, results, exploreTree, EX_EVENTS, EX_MAX, PAGE_N } from "./explore.js";
 import { noteSeen } from "./data/seen.js";
+import { isSupporter, enter, paywallView, isEs, BLOCKED, KOFI, CAFECITO } from "./paywall.js";
 import { GENRES } from "./data/rows.js";
 import { shell } from "./ui/shell.js";
 
@@ -20,6 +21,7 @@ const animeIdOf = (ref) => String(ref).split(":")[1] ?? "";
 
 /** Kino's Home: the rows of the screen's data (home file, else catalog), without the sections' own. */
 export async function home() {
+  if (!isSupporter()) return [];
   let d = readHome();
   if ((!d || homeStale()) && (readHomeFile() || status().usable)) d = await loadHome();
   if (!d) return [];
@@ -51,7 +53,8 @@ export async function browse(ref, cursor) {
 }
 
 export async function search(query) {
-  if (!status().usable) return [];
+  if (!isSupporter()) return [];
+  if (!status().ready) return []; // searched only once the whole catalog is in (the screen's Search says so, with the percentage)
   const offset = query.cursor ? parseInt(query.cursor, 10) || 0 : 0;
   const { items } = await kino.catalog.search({ q: query.q, limit: 50, offset });
   return items.filter(isTitleRec).map(card);
@@ -145,6 +148,7 @@ async function viaResolver(embed) {
 
 /** Plays [ref] and, when it gave a stream (or a page for the resolver), notes it in the history ("Seguir viendo"). */
 export async function resolve(ref) {
+  if (!isSupporter()) throw kino.error("permission_denied", "Kawaii opens from its screen first", { userMessage: isEs() ? BLOCKED.es : BLOCKED.en });
   const out = await resolveStream(ref);
   try {
     const { animeId, epRef } = parseRef(ref);
@@ -192,25 +196,54 @@ async function resolveStream(ref) {
   }
   throw kino.error("unavailable", "no server gave a stream", { userMessage: "Ningún servidor respondió. Prueba más tarde." });
 }
-/** Progress gate view while the catalog is not ready. */
-function progressView(st, timer) {
-  const label = st.importing && st.label ? st.label : "Preparando el catálogo…"; // "Sin catálogo" is a state, not something to tell the person waiting
-  const body = {
-    type: "Column", key: "gate-body", crossAxisAlignment: "center", mainAxisAlignment: "center", gap: 16,
-    children: [
-      { type: "LinearProgressIndicator", key: "gate-bar", ...(st.importing && st.progress != null ? { value: st.progress } : {}) },
-      { type: "Text", key: "gate-label", text: label, textEn: label, style: "p", textAlign: "center" },
-    ],
-  };
-  return { type: "Scaffold", key: "gate-root", body, every: timer };
+// The gate (as MegaVideo's): what the screen shows while there is nothing to draw yet (no home file, no part of the catalog).
+const G = {
+  es: { intro: "Todo el anime en un solo catálogo: capítulos en latino, castellano y subtitulado.", preparing: (pct) => `Preparando el catálogo… ${pct} %`,
+    start: "Preparando el catálogo…", keep: "Solo la primera vez: deja esta pantalla abierta mientras se prepara.", retry: "Reintentar",
+    failed: "No se pudo preparar el catálogo; reintenta." },
+  en: { intro: "All the anime in a single catalog: episodes in Latin Spanish, Castilian and subtitled.", preparing: (pct) => `Preparing the catalog… ${pct} %`,
+    start: "Preparing the catalog…", keep: "Only the first time: keep this screen open while it gets ready.", retry: "Retry",
+    failed: "The catalog could not be prepared; try again." },
+};
+const gen = (state) => { const n = Math.trunc(Number(state && state.syncGen)); return Number.isFinite(n) && n > 0 ? n : 0; };
+/** The import timer's event: Retry gives it a new name ("syncTick.<n>"), as Kino switches a timer off by name after failed ticks. */
+const syncEvent = (state) => (gen(state) > 0 ? `syncTick.${gen(state)}` : "syncTick");
+const isSyncTick = (name) => /^syncTick(\.\d+)?$/.test(String(name));
+
+function gateView(state, timer) {
+  const p = Math.min(1, Math.max(0, Number(state.progress ?? status().progress) || 0));
+  const pct = Math.floor(p * 100);
+  // until the first part is in the bar is indeterminate (a download has no percentage)
+  const bar = p > 0
+    ? { type: "LinearProgressIndicator", key: "gateBar", value: p, labelText: G.es.preparing(pct), labelTextEn: G.en.preparing(pct) }
+    : { type: "LinearProgressIndicator", key: "gateBar", labelText: G.es.start, labelTextEn: G.en.start };
+  const t = (key, k, style, extra = {}) => ({ type: "Text", key, text: G.es[k], textEn: G.en[k], style, color: "muted", textAlign: "center", ...extra });
+  const children = [
+    { type: "Text", key: "gateMark", style: "h3", bold: true, color: "primary", textAlign: "center", text: "KAWAII", textEn: "KAWAII" },
+    t("gateIntro", "intro", "p"),
+    ...(state.syncFailed
+      ? [t("gateFailed", "failed", "p", { color: undefined }), { type: "ElevatedButton", key: "gateRetry", labelText: G.es.retry, labelTextEn: G.en.retry, onPressed: "download" }]
+      : [{ type: "Card", key: "gateCard", variant: "filled", children: [{ type: "Column", key: "gateCardIn", padding: 16, gap: 12, children: [
+          bar,
+          ...(state.label ? [{ type: "Text", key: "gateLabel", text: String(state.label), textEn: String(state.label), style: "caption", color: "muted", textAlign: "center" }] : []),
+        ] }] },
+        t("gateKeep", "keep", "caption"),
+        { type: "TextButton", key: "gateRetry", labelText: G.es.retry, labelTextEn: G.en.retry, onPressed: "download" }]),
+  ];
+  return { type: "Scaffold", key: "gate-root",
+    appBar: { type: "AppBar", title: "Kawaii Animes", mergeWithKinoBar: true, dense: true,
+      leading: { type: "IconButton", icon: "close", onPressed: "close_screen", labelText: "Cerrar", labelTextEn: "Close" } },
+    body: { type: "Column", key: "gate", mainAxisAlignment: "center", crossAxisAlignment: "center", padding: 32, gap: 32, children },
+    ...(state.syncFailed ? {} : { every: timer }) };
 }
 
 // --- the screen (MegaVideo's, src/ui/*) ---
 
-/** The flags of the import the screen's line on top shows ("Importando catálogo… N %" / "Actualizando catálogo…"). */
-function importFlags() {
+/** The flags of the import the screen's line on top shows ("Importando catálogo… N %" / "Actualizando catálogo…"); `progress`: a step's finer one. */
+function importFlags(progress) {
   const st = status();
-  return { importing: !st.ready && st.usable && !st.updating, importPct: Math.round((st.progress || 0) * 100), updating: !!st.updating };
+  const p = Number.isFinite(progress) ? progress : st.progress || 0;
+  return { importing: !st.ready && st.usable && !st.updating, importPct: Math.min(99, Math.floor(p * 100)), updating: !!st.updating };
 }
 
 // Explorar: the facets of the catalog, filtered here; the page shows the first `n` as cards.
@@ -244,11 +277,13 @@ function settingsView(c) {
 export async function screen(arg) {
   const c = arg && typeof arg === "object" ? arg : {};
   const state = c.state || {};
-  const st = status();
-  const timer = { ms: 1000, event: "syncTick" };
-  // Nothing to draw yet (no home file, no catalog): the gate, whose ticks bring the home file first.
-  if (!readHomeFile() && !st.usable) return progressView(st, timer);
   const route = c.route && c.route.name;
+  // The welcome first (voluntary support, as MegaVideo's); Ajustes always opens.
+  if (route !== "settings" && !isSupporter()) return paywallView(c);
+  const st = status();
+  const timer = { ms: 1000, event: syncEvent(state) };
+  // Nothing to draw yet (no home file, no catalog): the gate, whose ticks bring the home file first.
+  if (!readHomeFile() && !st.usable) return gateView(state, timer);
   let tree;
   if (route === "settings") tree = settingsView(c);
   else if (route === "explore") tree = await exView(c);
@@ -282,7 +317,8 @@ function navigate(ev, section) {
 
 export async function screenEvent(ev) {
   // normalize event name: Kino uses `name` or `event`; tests may use `type`
-  const name = ev && (ev.name != null ? ev.name : ev.event != null ? ev.event : ev.type);
+  const raw = ev && (ev.name != null ? ev.name : ev.event != null ? ev.event : ev.type);
+  const name = isSyncTick(raw) ? "syncTick" : raw;
   const state = (ev && ev.state) || {};
   try {
     if (isHomeTick(name)) {
@@ -307,7 +343,7 @@ export async function screenEvent(ev) {
           try { kino.log("syncTick step failed: " + ((e && (e.code || e.message)) || e)); } catch { /* no log */ }
           return { state: { syncing: false, syncFailed: true, ...importFlags() } };
         }
-        return { state: { syncing: !r.done, syncFailed: false, progress: r.progress, label: r.label, ...importFlags(), ...(homeStale() ? { homeLoad: true } : {}) } };
+        return { state: { syncing: !r.done, syncFailed: false, progress: r.progress, label: r.label, ...importFlags(r.progress), ...(homeStale() ? { homeLoad: true } : {}) } };
       }
       case "refreshCatalog":
         try { markRefreshDue(); } catch { /* storage refused */ }
@@ -316,6 +352,16 @@ export async function screenEvent(ev) {
         const pct = Math.min(99, Math.round((status().progress || 0) * 100));
         return { toast: { text: `Espera a que termine de importarse el catálogo (${pct} %). La búsqueda se activa al terminar.`, textEn: `Wait for the catalog to finish importing (${pct} %). Search turns on when it finishes.`, role: "info" } };
       }
+      case "pwKofi":
+      case "pwCafecito": // voluntary support: the site opens through Kino's link sheet
+        return { go: { url: { href: name === "pwKofi" ? KOFI : CAFECITO, title: "Kawaii Animes" } } };
+      case "pwEnter":
+        if (!isSupporter()) enter();
+        return { state: { ready: true, homeLoad: true } };
+      case "open": // the TV opens the welcome on Ingresar, not on the Close
+        return isSupporter() ? {} : { state: {}, focus: "pwEnter" };
+      case "download": // Retry: a new timer name, so a timer Kino switched off ticks again
+        return { state: { syncing: true, syncFailed: false, syncGen: gen(state) + 1 } };
       case "openSettings":
         return { route: { push: "settings" } };
       case "back":

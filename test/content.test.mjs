@@ -49,6 +49,7 @@ test("search en catálogo vacío → []", async () => {
 
 test("search encuentra título → KinoItem con id/ref/title/kind", async () => {
   await seededKino([titleRec("123", "Naruto")]);
+  kino.storage.set("kawaii:seq", "7"); // search answers once the whole catalog is in
   const result = await mod.search({ q: "Naruto", cursor: null });
   assert.ok(result.length > 0);
   const item = result[0];
