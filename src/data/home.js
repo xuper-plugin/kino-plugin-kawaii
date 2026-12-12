@@ -7,6 +7,10 @@ import { status } from "../catalog/sync.js";
 import { homeFileCard, homeRows as catalogRows, cards } from "./rows.js";
 import { homeCard } from "../catalog/home.js";
 import { seenList, seenBadge, seenAt } from "./seen.js";
+import { logoOf } from "../tmdb.js";
+
+const LOGO_BUDGET_MS = 5000; // what a load may spend asking TMDB for the hero's logos (each is asked once, then kept)
+const LOGO_TITLES = 10; // the hero's candidates: the history, the Top 10 and the newest
 
 const SEEN_ROW = 20; // the Home's Seguir viendo row; its section shows the whole history
 
@@ -45,7 +49,7 @@ export function readHome() {
 /** The data has to be read again: none yet, too old, a new home file, or catalog rows read at another point of the import. */
 export function homeStale() {
   const d = readHome();
-  if (!d || Date.now() - Number(d.at) > MAX_AGE_MS || (d.seenAt || 0) !== seenAt()) return true;
+  if (!d || d.logosOwed || Date.now() - Number(d.at) > MAX_AGE_MS || (d.seenAt || 0) !== seenAt()) return true;
   const sha = homeFileSha();
   if (d.src === "file") return d.sha !== sha;
   return sha !== "" || d.v !== catalogV();
@@ -83,8 +87,19 @@ export async function loadHome() {
     const l = raw.get(c.id)?.langs;
     if (l) lang[c.id] = l;
   }
+  // the hero's logos (as Oleada's): TMDB's, for the titles the hero can show; a title without one keeps its name in text
+  const logo = {};
+  const lead = [...(rows.find((r) => r.id === "seen")?.items ?? []).slice(0, 5), ...(rows.find((r) => r.id === "home.1")?.items ?? []), ...fresh];
+  // the first paint never waits for TMDB (only logos already known); the next load, a second later, asks for the rest
+  const firstPaint = !readHome();
+  const logoDeadline = firstPaint ? 0 : Date.now() + LOGO_BUDGET_MS;
+  for (const c of [...new Map(lead.map((c) => [c.id, c])).values()].slice(0, LOGO_TITLES)) {
+    if (!firstPaint && Date.now() > logoDeadline) break;
+    const url = await logoOf({ id: c.id, title: c.title, year: c.year, kind: c.kind }, logoDeadline);
+    if (url) logo[c.id] = url;
+  }
   /** @type {HomeData} */
-  const data = { at: Date.now(), src, sha: homeFileSha(), v: src === "catalog" ? catalogV() : "", seenAt: seenAt(), rows, fresh, genre, lang };
+  const data = { at: Date.now(), logo, ...(firstPaint && lead.length ? { logosOwed: true } : {}), src, sha: homeFileSha(), v: src === "catalog" ? catalogV() : "", seenAt: seenAt(), rows, fresh, genre, lang };
   memo = data;
   try { kino.storage.set(KEY, JSON.stringify(data)); } catch { /* storage refused: the copy in memory is all there is */ }
   return data;

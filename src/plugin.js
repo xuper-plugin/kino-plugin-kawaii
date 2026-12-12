@@ -10,6 +10,9 @@ import { sectionTree } from "./ui/section.js";
 import { menuView, fromOf } from "./ui/menu.js";
 import { exOf, results, exploreTree, EX_EVENTS, EX_MAX, PAGE_N } from "./explore.js";
 import { noteSeen } from "./data/seen.js";
+import { tmdbIdOf, seasonEpisodes } from "./tmdb.js";
+
+const TMDB_BUDGET_MS = 6000; // what an episode list may spend asking TMDB (Kino caches its answers)
 import { isSupporter, enter, paywallView, isEs, BLOCKED, KOFI, CAFECITO } from "./paywall.js";
 import { GENRES } from "./data/rows.js";
 import { nameOf } from "./genres.js";
@@ -119,6 +122,26 @@ export async function episodes(ref) {
   eps.sort((a, b) => a.season - b.season || a.number - b.number);
   // Kino draws a series page's header from this block (it calls details() for movies only)
   const d = t.data;
+  // TMDB (as Oleada's): the id pins the page (Kino adds its logo and cast); a season of the same size gives each episode its
+  // still, name and synopsis. Any doubt (no match, another size) leaves the list as the catalog gives it.
+  const deadline = Date.now() + TMDB_BUDGET_MS;
+  const kind = d.kind === "movie" ? "movie" : "series";
+  const tmdb = await tmdbIdOf({ id: animeId, title: t.title, year: Number(d.year) || 0, kind }, deadline);
+  if (tmdb && kind === "series") {
+    const ours = eps.filter((e) => e.season === 1);
+    const theirs = ours.length ? await seasonEpisodes(tmdb, 1, deadline) : null;
+    // TMDB may list a whole airing season (more than we have yet): a match by number; fewer than ours means another split
+    if (theirs && theirs.length >= ours.length) {
+      const by = new Map(theirs.map((x) => [x.number, x]));
+      for (const e of ours) {
+        const x = by.get(e.number);
+        if (!x) continue;
+        if (x.still) e.still = x.still;
+        if (x.title) e.title = x.title;
+        if (x.overview) e.overview = x.overview;
+      }
+    }
+  }
   const series = {
     title: t.title,
     ...(d.poster ? { poster: img(d.poster, "w500") } : {}),
@@ -126,6 +149,7 @@ export async function episodes(ref) {
     ...(d.overview ? { overview: d.overview } : {}),
     ...(Number(d.year) ? { year: Number(d.year) } : {}),
     ...(d.genres?.length ? { genres: genreNames(d.genres) } : {}),
+    ...(tmdb ? { ids: { tmdb } } : {}),
   };
   return { episodes: eps, series };
 }

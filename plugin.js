@@ -86,7 +86,8 @@ var K2 = {
   prevIds: "kawaii:prevIds",
   seenIds: "kawaii:seenIds",
   importHead: "kawaii:importHead",
-  parts: "kawaii:parts"
+  parts: "kawaii:parts",
+  indexStale: "kawaii:indexStale"
 };
 var CHECK_EVERY_MS = 4 * 60 * 60 * 1e3;
 var INDEX_V2_URL = "https://github.com/xuper-plugin/kino-plugin-kawaii/releases/download/catalog/index-v2.json";
@@ -178,8 +179,10 @@ async function ensureIndex(refreshDue) {
   const cached = kino.storage.get(K2.index);
   const cachedAt = Number(kino.storage.get(K2.indexAt) ?? 0);
   const inFlight = Number(kino.storage.get(K2.importPart) ?? "0") > 0 || !!kino.storage.get(K2.reimport);
-  const fresh = cached && !refreshDue && (inFlight || Date.now() - cachedAt < INDEX_TTL_MS);
+  const stale = !!kino.storage.get(K2.indexStale);
+  const fresh = cached && !refreshDue && !stale && (inFlight || Date.now() - cachedAt < INDEX_TTL_MS);
   if (fresh) return parse(cached, null);
+  kino.storage.remove(K2.indexStale);
   const ix = await fetchIndexNow();
   kino.storage.remove(K2.refreshDue);
   return ix;
@@ -282,7 +285,13 @@ async function step(opts = {}) {
   if (part >= total) return finish(ix);
   if (!nativeImport()) {
     const p2 = parts[part];
-    const frac = await importPartManually(p2, part, catalogKey, t0);
+    let frac;
+    try {
+      frac = await importPartManually(p2, part, catalogKey, t0);
+    } catch (e) {
+      kino.storage.set(K2.indexStale, "1");
+      throw e;
+    }
     if (frac === 1) {
       if (partDone(p2, part, total)) return finish(ix);
       part++;
@@ -301,6 +310,8 @@ async function step(opts = {}) {
       part++;
     } else {
       kino.storage.remove(K2.job);
+      kino.storage.set(K2.indexStale, "1");
+      return { done: false, progress: part / total, label: importing(part, total) };
     }
   }
   const p = parts[part];
@@ -511,9 +522,127 @@ var seenAt = () => {
   return l.length ? Number(l[0].at) || 0 : 0;
 };
 
+// src/tmdb.js
+var IMG = "https://image.tmdb.org/t/p";
+var LANG = "es-MX";
+var KEY2 = "kawaii:tmdb";
+var MAX = 3e3;
+var MIN_LEFT_MS = 500;
+var isObj = (o) => o !== null && typeof o === "object" && !Array.isArray(o);
+var text = (v) => typeof v === "string" ? v : "";
+var plain = (t) => String(t).toLowerCase().normalize("NFD").replace(/\p{Mn}+/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+var imageUrl = (p, size) => typeof p === "string" && p.startsWith("/") ? `${IMG}/${size}${p}` : "";
+var yearOf = (r) => Number(text(r.first_air_date || r.release_date).slice(0, 4)) || 0;
+function pickTitle(body, title, year, kind) {
+  if (!isObj(body) || !Array.isArray(body.results)) return 0;
+  const hits = body.results.filter((r) => isObj(r) && Number(r.id) > 0).slice(0, 10);
+  const want = plain(title);
+  const name = kind === "movie" ? "title" : "name", orig = kind === "movie" ? "original_title" : "original_name";
+  let exact = hits.filter((r) => [plain(text(r[name])), plain(text(r[orig]))].includes(want));
+  if (exact.length > 1 && year) exact = exact.filter((r) => yearOf(r) === year);
+  if (want && exact.length === 1) return Number(exact[0].id);
+  if (!year) return 0;
+  const sameYear = hits.filter((r) => yearOf(r) === year && Array.isArray(r.genre_ids) && r.genre_ids.includes(16));
+  return sameYear.length === 1 ? Number(sameYear[0].id) : 0;
+}
+var memo2 = (
+  /** @type {Record<string, { t: number, l?: string }> | null} */
+  null
+);
+var load = () => {
+  if (memo2) return memo2;
+  try {
+    const o = JSON.parse(kino.storage.get(KEY2) || "{}");
+    memo2 = isObj(o) ? o : {};
+  } catch {
+    memo2 = {};
+  }
+  return memo2;
+};
+var save = () => {
+  const m = load(), keys = Object.keys(m);
+  for (const k of keys.slice(0, Math.max(0, keys.length - MAX))) delete m[k];
+  try {
+    kino.storage.set(KEY2, JSON.stringify(m));
+  } catch {
+  }
+};
+var log = (m) => {
+  try {
+    kino.log(m);
+  } catch {
+  }
+};
+async function read(path, params, deadline) {
+  if (typeof kino.tmdb !== "function") {
+    log("tmdb: this Kino has no kino.tmdb");
+    return null;
+  }
+  if (typeof deadline === "number" && deadline - Date.now() < MIN_LEFT_MS) return null;
+  const t0 = Date.now();
+  try {
+    const body = await kino.tmdb(path, params);
+    log(`tmdb: ${path} ok after ${Date.now() - t0} ms`);
+    return isObj(body) ? body : null;
+  } catch (e) {
+    log(`tmdb: ${path} -> ${e && (e.code || e.message) || e} after ${Date.now() - t0} ms`);
+    return null;
+  }
+}
+async function tmdbIdOf({ id, title, year, kind }, deadline) {
+  const m = load(), k = String(id);
+  if (m[k]) return m[k].t;
+  if (!title) return 0;
+  const movie = kind === "movie";
+  const y = Number(year) || 0;
+  const body = await read(
+    movie ? "/search/movie" : "/search/tv",
+    { query: String(title).trim(), language: LANG, ...y ? { [movie ? "year" : "first_air_date_year"]: y } : {} },
+    deadline
+  );
+  if (body === null) return 0;
+  m[k] = { t: pickTitle(body, title, y, kind) };
+  save();
+  return m[k].t;
+}
+async function logoOf(card2, deadline) {
+  const tmdb = await tmdbIdOf(card2, deadline);
+  if (!tmdb) return "";
+  const m = load(), k = String(card2.id);
+  if (typeof m[k].l === "string") return m[k].l ? `${IMG}/w500${m[k].l}` : "";
+  const body = await read(`/${card2.kind === "movie" ? "movie" : "tv"}/${tmdb}/images`, { include_image_language: "es,en,null" }, deadline);
+  if (body === null) return "";
+  const list = (Array.isArray(body.logos) ? body.logos : []).filter((l) => isObj(l) && typeof l.file_path === "string" && l.file_path.startsWith("/"));
+  let pick = "";
+  for (const lang of ["es", "en", null]) {
+    const of = list.filter((l) => lang === null ? !l.iso_639_1 : l.iso_639_1 === lang);
+    const p = of.find((l) => /\.png$/i.test(l.file_path)) || of[0];
+    if (p) {
+      pick = p.file_path;
+      break;
+    }
+  }
+  m[k].l = pick;
+  save();
+  return pick ? `${IMG}/w500${pick}` : "";
+}
+var generic = (s) => !s || /^\s*(episodio|episode|cap[ií]tulo|chapter)\s+\d+\s*$/i.test(s);
+async function seasonEpisodes(tmdbId, season, deadline) {
+  const body = await read(`/tv/${tmdbId}/season/${season}`, { language: LANG }, deadline);
+  if (body === null || !Array.isArray(body.episodes)) return null;
+  return body.episodes.filter(isObj).map((e) => ({
+    number: Number(e.episode_number) || 0,
+    still: imageUrl(e.still_path, "w300"),
+    title: generic(text(e.name)) ? "" : text(e.name),
+    overview: text(e.overview).trim()
+  }));
+}
+
 // src/data/home.js
+var LOGO_BUDGET_MS = 5e3;
+var LOGO_TITLES = 10;
 var SEEN_ROW = 20;
-var KEY2 = "kawaii:ui:home";
+var KEY3 = "kawaii:ui:home";
 var MAX_AGE_MS = 10 * 60 * 1e3;
 function rowIdOf(id) {
   if (id === "trend") return "home.1";
@@ -524,7 +653,7 @@ function rowIdOf(id) {
   if (m) return `sec.${m[1] === "movie" ? "m" : "s"}.${m[2]}`;
   return id;
 }
-var memo2 = (
+var memo3 = (
   /** @type {HomeData | null} */
   null
 );
@@ -533,17 +662,17 @@ var catalogV = () => {
   return st.ready ? "ready" : String(st.progress);
 };
 function readHome() {
-  if (memo2) return memo2;
+  if (memo3) return memo3;
   try {
-    const d = JSON.parse(kino.storage.get(KEY2) || "null");
-    if (d && Array.isArray(d.rows) && Array.isArray(d.fresh)) memo2 = d;
+    const d = JSON.parse(kino.storage.get(KEY3) || "null");
+    if (d && Array.isArray(d.rows) && Array.isArray(d.fresh)) memo3 = d;
   } catch {
   }
-  return memo2;
+  return memo3;
 }
 function homeStale() {
   const d = readHome();
-  if (!d || Date.now() - Number(d.at) > MAX_AGE_MS || (d.seenAt || 0) !== seenAt()) return true;
+  if (!d || d.logosOwed || Date.now() - Number(d.at) > MAX_AGE_MS || (d.seenAt || 0) !== seenAt()) return true;
   const sha = homeFileSha();
   if (d.src === "file") return d.sha !== sha;
   return sha !== "" || d.v !== catalogV();
@@ -580,10 +709,19 @@ async function loadHome() {
     const l = raw.get(c.id)?.langs;
     if (l) lang[c.id] = l;
   }
-  const data = { at: Date.now(), src, sha: homeFileSha(), v: src === "catalog" ? catalogV() : "", seenAt: seenAt(), rows, fresh, genre, lang };
-  memo2 = data;
+  const logo = {};
+  const lead = [...(rows.find((r) => r.id === "seen")?.items ?? []).slice(0, 5), ...rows.find((r) => r.id === "home.1")?.items ?? [], ...fresh];
+  const firstPaint = !readHome();
+  const logoDeadline = firstPaint ? 0 : Date.now() + LOGO_BUDGET_MS;
+  for (const c of [...new Map(lead.map((c2) => [c2.id, c2])).values()].slice(0, LOGO_TITLES)) {
+    if (!firstPaint && Date.now() > logoDeadline) break;
+    const url = await logoOf({ id: c.id, title: c.title, year: c.year, kind: c.kind }, logoDeadline);
+    if (url) logo[c.id] = url;
+  }
+  const data = { at: Date.now(), logo, ...firstPaint && lead.length ? { logosOwed: true } : {}, src, sha: homeFileSha(), v: src === "catalog" ? catalogV() : "", seenAt: seenAt(), rows, fresh, genre, lang };
+  memo3 = data;
   try {
-    kino.storage.set(KEY2, JSON.stringify(data));
+    kino.storage.set(KEY3, JSON.stringify(data));
   } catch {
   }
   return data;
@@ -1390,6 +1528,7 @@ function paywallView(ctx) {
 }
 
 // src/plugin.js
+var TMDB_BUDGET_MS = 6e3;
 var genreNames = (g) => Array.isArray(g) && g.length ? g.map((x) => nameOf(x, true)) : void 0;
 var PAGE = 20;
 var animeIdOf = (ref) => String(ref).split(":")[1] ?? "";
@@ -1475,13 +1614,31 @@ async function episodes(ref) {
   }).filter(Boolean);
   eps.sort((a, b) => a.season - b.season || a.number - b.number);
   const d = t.data;
+  const deadline = Date.now() + TMDB_BUDGET_MS;
+  const kind = d.kind === "movie" ? "movie" : "series";
+  const tmdb = await tmdbIdOf({ id: animeId, title: t.title, year: Number(d.year) || 0, kind }, deadline);
+  if (tmdb && kind === "series") {
+    const ours = eps.filter((e) => e.season === 1);
+    const theirs = ours.length ? await seasonEpisodes(tmdb, 1, deadline) : null;
+    if (theirs && theirs.length >= ours.length) {
+      const by = new Map(theirs.map((x) => [x.number, x]));
+      for (const e of ours) {
+        const x = by.get(e.number);
+        if (!x) continue;
+        if (x.still) e.still = x.still;
+        if (x.title) e.title = x.title;
+        if (x.overview) e.overview = x.overview;
+      }
+    }
+  }
   const series = {
     title: t.title,
     ...d.poster ? { poster: img(d.poster, "w500") } : {},
     ...d.backdrop ? { backdrop: img(d.backdrop, "w1280") } : {},
     ...d.overview ? { overview: d.overview } : {},
     ...Number(d.year) ? { year: Number(d.year) } : {},
-    ...d.genres?.length ? { genres: genreNames(d.genres) } : {}
+    ...d.genres?.length ? { genres: genreNames(d.genres) } : {},
+    ...tmdb ? { ids: { tmdb } } : {}
   };
   return { episodes: eps, series };
 }
@@ -1506,7 +1663,7 @@ async function serversOf(animeId, epRef) {
 var LANGS = { es: "Espa\xF1ol", lat: "Latino", sub: "Subtitulado" };
 var labelOf = (s) => [s.server || "Servidor", LANGS[s.lang]].filter(Boolean).join(" \xB7 ").slice(0, 48);
 var RESOLVE_BUDGET_MS = 14e3;
-var log = (m) => {
+var log2 = (m) => {
   try {
     kino.log(m);
   } catch {
@@ -1519,16 +1676,16 @@ async function viaResolver(embed, s0 = { url: embed }) {
   try {
     res = await kino.plugins.call("resolver", "resolve", { url: embed });
   } catch (e) {
-    log(`resolve: ${who(s0)} -> ${e && (e.code || e.message) || e} after ${Date.now() - t0} ms`);
+    log2(`resolve: ${who(s0)} -> ${e && (e.code || e.message) || e} after ${Date.now() - t0} ms`);
     if (e && e.code === "provider_missing") throw e;
     return null;
   }
   const s = (Array.isArray(res?.streams) ? res.streams : []).find((x) => x && x.url);
   if (!s) {
-    log(`resolve: ${who(s0)} -> no stream after ${Date.now() - t0} ms`);
+    log2(`resolve: ${who(s0)} -> no stream after ${Date.now() - t0} ms`);
     return null;
   }
-  log(`resolve: ${who(s0)} -> ok after ${Date.now() - t0} ms (${String(s.url).replace(/^https?:\/\/([^/]+).*/, "$1")})`);
+  log2(`resolve: ${who(s0)} -> ok after ${Date.now() - t0} ms (${String(s.url).replace(/^https?:\/\/([^/]+).*/, "$1")})`);
   const headers = {};
   if (s.referer) headers.Referer = s.referer;
   for (const h of Array.isArray(s.headers) ? s.headers : []) if (h && h.name) headers[h.name] = String(h.value);
@@ -1557,7 +1714,7 @@ async function resolveStream(ref) {
   }
   if (!epRef) throw kino.error("not_found", "not an episode ref");
   const servers = await serversOf(animeId, epRef);
-  log(`resolve: ${animeId} ${epRef}${alt ? " alt" + alt : ""}: ${servers.length} servers [${servers.map((s) => `${s.server}\xB7${s.lang}`).join(", ")}]`);
+  log2(`resolve: ${animeId} ${epRef}${alt ? " alt" + alt : ""}: ${servers.length} servers [${servers.map((s) => `${s.server}\xB7${s.lang}`).join(", ")}]`);
   if (!servers.length) throw kino.error("not_found", `no servers for ${epRef}`);
   const t0 = Date.now();
   if (alt) {

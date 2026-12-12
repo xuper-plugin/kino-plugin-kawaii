@@ -142,3 +142,25 @@ test("minor 9: genre tiles, 'ver todo' and recientes work from the home file bef
   assert.ok((await P.browse("browse:genre:accion")).items.length > 0);
   assert.ok((await P.browse("browse:recent")).items.length > 0);
 });
+
+test("a catalog published in the middle of an import (same file names, new content): the import reads the new index and finishes", async () => {
+  const env = kinoWith();
+  // head 1: two parts at fixed names, as the generator publishes them
+  const put = (head, partsIds) => {
+    const parts = partsIds.map((ids, i) => {
+      const s = seal({ v: 1, remove: [], upsert: ids.map(title) });
+      const url = `https://github.com/x/base-1-part-00${i}.json.gz.enc`; // the same name every publish
+      env.files[url] = { body: s.body };
+      return { url, sha256: s.sha256, iv: s.iv, summary: ids.map((id) => [id, "s", [], 1, 2020, "L"]) };
+    });
+    env.files[INDEX_URL] = { json: JSON.stringify({ schema: 2, head, base: { seq: head, parts } }) };
+  };
+  put(1, [["1"], ["2"]]);
+  await step(); // part 0 of head 1 is in
+  put(2, [["1", "3"], ["2", "4"]]); // the cron published: part 1's bytes changed under the same name
+  let r, n = 0;
+  do { try { r = await step(); } catch { r = { done: false }; } n++; } while (!r.done && n < 20);
+  assert.equal(r.done, true, "it does not loop on a part whose sha changed");
+  assert.equal(env.kino.storage.get("kawaii:seq"), "2");
+  assert.equal((await env.kino.catalog.get(["t:4"])).length, 1);
+});

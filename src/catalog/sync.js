@@ -34,6 +34,7 @@ const K = {
   seenIds:    "kawaii:seenIds",
   importHead: "kawaii:importHead",
   parts:      "kawaii:parts",
+  indexStale: "kawaii:indexStale",
 };
 const CHECK_EVERY_MS = 4 * 60 * 60 * 1000; // a usable catalog looks for a new one at most this often (the generator publishes every 3 h)
 
@@ -129,8 +130,11 @@ async function ensureIndex(refreshDue) {
   const cachedAt = Number(kino.storage.get(K.indexAt) ?? 0);
   // an import in flight keeps the index it started with: its parts are numbered by it
   const inFlight = Number(kino.storage.get(K.importPart) ?? "0") > 0 || !!kino.storage.get(K.reimport);
-  const fresh = cached && !refreshDue && (inFlight || Date.now() - cachedAt < INDEX_TTL_MS);
+  // a part that failed (its bytes no longer match: the generator published again under the same names) makes the index stale
+  const stale = !!kino.storage.get(K.indexStale);
+  const fresh = cached && !refreshDue && !stale && (inFlight || Date.now() - cachedAt < INDEX_TTL_MS);
   if (fresh) return parse(cached, null);
+  kino.storage.remove(K.indexStale);
   const ix = await fetchIndexNow();
   kino.storage.remove(K.refreshDue);
   return ix;
@@ -257,7 +261,11 @@ export async function step(opts = {}) {
 
   if (!nativeImport()) {
     const p = parts[part];
-    const frac = await importPartManually(p, part, catalogKey, t0);
+    let frac;
+    try { frac = await importPartManually(p, part, catalogKey, t0); } catch (e) {
+      kino.storage.set(K.indexStale, "1"); // read the index again before the next try: the part may have been republished
+      throw e;
+    }
     if (frac === 1) {
       if (partDone(p, part, total)) return finish(ix);
       part++;
@@ -277,8 +285,10 @@ export async function step(opts = {}) {
       if (partDone(parts[part], part, total, inflight.summary)) return finish(ix);
       part++;
     } else {
-      // failed: clear job, retry next tick
+      // failed: clear job, read the index again (the part may have been republished under its name) and retry next tick
       kino.storage.remove(K.job);
+      kino.storage.set(K.indexStale, "1");
+      return { done: false, progress: part / total, label: importing(part, total) };
     }
   }
 
