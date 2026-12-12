@@ -190,7 +190,7 @@ function card(m) {
   const id = m.i || String(m.id || "");
   const isMovie = m.kind === "movie";
   const ref = isMovie ? `m:${id}` : `s:${id}:s1e1`;
-  const c = { id: (isMovie ? "m:" : "s:") + id, ref, kind: m.kind || "series", title: m.title || "", year: m.year };
+  const c = { id: (isMovie ? "m" : "s") + id, ref, kind: m.kind || "series", title: m.title || "", year: m.year };
   if (m.poster) c.poster = m.poster;
   if (m.backdrop) c.backdrop = m.backdrop;
   return c;
