@@ -69,3 +69,10 @@ test("while the catalog downloads, a visible banner: percentage, bar and how man
   assert.ok(nodes(find(upd, "importing")).some((n) => n.type === "Text" && n.text === "Descargando catálogo… 60 %"));
   assert.equal(find(homeView(PHONE, data), "importing"), undefined);
 });
+
+test("the banner says the content can be watched while the catalog finishes downloading", async () => {
+  const tree = homeView({ ...PHONE, state: { importing: true, importPct: 10, importTitles: 100, importTotal: 1000 } }, await dataFrom(homeDoc()));
+  const hint = find(tree, "importingHint");
+  assert.equal(hint.text, "Puedes ir viendo el contenido mientras termina de descargarse.");
+  assert.equal(hint.textEn, "You can start watching while it finishes downloading.");
+});
