@@ -1,52 +1,69 @@
-// Card and dress helpers for kawaii catalog data.
-// Title records: t:<id> → data { kind, year, poster, backdrop?, genres?, overview?, ids? }
-export const GET_BATCH = 500;
+// Cards and rows for kawaii catalog data, shared by home(), browse(), search(), section() and the own screen.
+// Title records: t:<id> → { title, data: { kind, year, poster, backdrop?, genres?, overview?, ids?, kp } }
+import { getRecentS, getGenres } from "../catalog/sync.js";
 
-/** kino.catalog.get for any number of ids (at most GET_BATCH per call). */
-export async function getAll(ids) {
-  const out = [];
-  for (let at = 0; at < ids.length; at += GET_BATCH) {
-    out.push(...(await kino.catalog.get(ids.slice(at, at + GET_BATCH))));
-  }
-  return out;
+const TMDB = "https://image.tmdb.org/t/p/";
+/** Full TMDB URL for a relative path; absolute URLs pass unchanged. */
+export function img(path, size) {
+  if (!path) return undefined;
+  return path.startsWith("http") ? path : TMDB + size + path;
 }
 
-/**
- * A Kino catalog card from a kawaii title record `m` (the `data` field of a "t:<id>" entry, plus `i` = id).
- * Series use ref "s:<id>:s1e1"; movies use ref "m:<id>".
- */
-export function card(m) {
-  const id = m.i || String(m.id || "");
-  const isMovie = m.kind === "movie";
-  const ref = isMovie ? `m:${id}` : `s:${id}:s1e1`;
-  const c = { id: (isMovie ? "m" : "s") + id, ref, kind: m.kind || "series", title: m.title || "", year: m.year };
-  if (m.poster) c.poster = m.poster;
-  if (m.backdrop) c.backdrop = m.backdrop;
-  return c;
+/** Only title records ("t:<id>", no second colon): drops key pages and server records. */
+export const isTitleRec = (r) => !!r && /^t:[^:]+$/.test(r.id);
+
+/** A Kino card from a title record. */
+export function card(record) {
+  const d = record.data ?? {};
+  const id = record.id.replace(/^t:/, "");
+  return {
+    id,
+    ref: "s:" + id,
+    title: record.title,
+    kind: d.kind ?? "series",
+    year: d.year ? Number(d.year) || d.year : undefined,
+    poster: img(d.poster, "w342"),
+    backdrop: img(d.backdrop, "w1280"),
+    overview: d.overview || undefined,
+    genres: d.genres?.length ? d.genres : undefined,
+    ids: d.ids?.mal || d.ids?.anilist ? d.ids : undefined,
+  };
 }
 
-/**
- * Fetches titles for each spec's ids, builds rows and slides.
- * @param {Array<{ id: string, title: string, titleEn?: string, ref?: string, ids: string[] }>} specs
- * @param {string[]} candidates  ids for slide candidates (need backdrop)
- * @returns {Promise<{ rows: HomeRow[], slides: any[], byId: Map<string, any> }>}
- */
-export async function dress(specs, candidates = []) {
-  const allIds = [...new Set([
-    ...specs.flatMap((s) => (s.ids || []).map(String)),
-    ...candidates.map(String),
-  ])];
-  const fetched = allIds.length ? await getAll(allIds.map((i) => "t:" + i)) : [];
-  const byId = new Map();
-  for (const it of fetched) {
-    if (it && it.data && /^t:[^:]+$/.test(it.id)) byId.set(it.id.slice(2), { ...it.data, i: it.id.slice(2) });
+/** Cards for these title ids, in order (at most 500: one kino.catalog.get). */
+export async function cards(ids) {
+  if (!ids.length) return [];
+  const recs = await kino.catalog.get(ids.map((id) => "t:" + id));
+  return recs.filter(isTitleRec).map(card);
+}
+
+/** Genre rows of the home, in this order: [slug from the catalog summary, label]. */
+export const GENRES = [
+  ["accion", "Acción", "Action"], ["fantasia", "Fantasía", "Fantasy"], ["comedia", "Comedia", "Comedy"],
+  ["isekai", "Isekai", "Isekai"], ["romance", "Romance", "Romance"], ["aventura", "Aventura", "Adventure"],
+  ["shounen", "Shounen", "Shounen"], ["escolar", "Escolar", "School"], ["drama", "Drama", "Drama"],
+  ["sobrenatural", "Sobrenatural", "Supernatural"], ["misterio", "Misterio", "Mystery"],
+  ["ciencia-ficcion", "Ciencia ficción", "Sci-fi"], ["deportes", "Deportes", "Sports"],
+  ["seinen", "Seinen", "Seinen"], ["psicologico", "Psicológico", "Psychological"],
+];
+const ROW_ITEMS = 20;
+
+/** The home rows: recent titles, then one row per genre. */
+export async function homeRows() {
+  const rows = [];
+  const recent = await cards(getRecentS().slice(0, ROW_ITEMS));
+  if (recent.length) rows.push({ id: "browse.recent", title: "Recientes", titleEn: "Recent", ref: "browse:recent", items: recent });
+  const genres = getGenres();
+  for (const [slug, label, labelEn] of GENRES) {
+    const items = await cards((genres[slug] ?? []).slice(0, ROW_ITEMS));
+    if (items.length) rows.push({ id: "browse.genre." + slug, title: label, titleEn: labelEn, ref: "browse:genre:" + slug, items });
   }
-  const rows = specs
-    .map((spec) => ({
-      id: spec.id, title: spec.title || "", titleEn: spec.titleEn || spec.title || "", ref: spec.ref,
-      items: (spec.ids || []).map((id) => byId.get(String(id))).filter(Boolean).map(card),
-    }))
-    .filter((r) => r.items.length > 0);
-  const slides = candidates.map((id) => byId.get(String(id))).filter((m) => m && m.backdrop).slice(0, 8).map(card);
-  return { rows, slides, byId };
+  return rows;
+}
+
+/** The ids a browse ref lists, or null for an unknown ref. */
+export function browseIds(ref) {
+  if (ref === "browse:recent") return getRecentS();
+  if (ref.startsWith("browse:genre:")) return getGenres()[ref.slice("browse:genre:".length)] ?? [];
+  return null;
 }

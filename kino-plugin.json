@@ -1,7 +1,7 @@
 {
   "id": "kawaii",
   "name": "Kawaii Animes",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "apiVersion": 37,
   "entry": "plugin.js",
   "icon": "icon.png",
@@ -20,8 +20,7 @@
     "episodes",
     "screen",
     "catalog",
-    "storageLarge",
-    "identity"
+    "storageLarge"
   ],
   "catalogLarge": true,
   "hosts": [
@@ -68,6 +67,20 @@
       "labelEn": "Index"
     }
   ],
+  "recommends": [
+    "xuper-plugin/kino-plugin-kino-resolver"
+  ],
+  "bundles": [
+    "xuper-plugin/kino-plugin-kino-resolver"
+  ],
+  "consumes": {
+    "resolver": {
+      "role": "resolver",
+      "calls": [
+        "resolve"
+      ]
+    }
+  },
   "secrets": {
     "catalogKey": {
       "seal": "kino-sealed:v1:PYmQE0TQksGd9g7_KN_R963TVbadK3GEo5gpaoSQET_Z3irWa5q0sDm7Kew_qWg_XqIRgUyufhMpCLAGu9G5cpd0YAOdoNwYaAw1Zfrb2M-FMOSajSRHh4nXLbUavaddcqH7APS7Bi3BGmNfYlhPOl1DIhYk5stXe1eB9A",
@@ -77,6 +90,6 @@
   },
   "signature": {
     "authorKey": "6693946bd5c56196960959c4b9665fad5094374bcb85ddb282f8bf762c835263",
-    "value": "7ae63e624e23c3ca009c4c15aea36f9ff5b87d6b886d44f35f5cbd0d9f1779cdff88afda62d9a4481194a079d7360a120e68bed0072c1572dcf09ef17d438804"
+    "value": "8573df472c488904154ce30a00d969593dd4832c7da5176cfea96afd4ab3ed149066965f72267282fb59119b77955fcfde1e9fefcd33d0e2db4d55a2af6af00c"
   }
 }

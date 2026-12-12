@@ -8,6 +8,7 @@
 //   :refreshDue  "1" if stale, cleared once import finishes
 //   :importPart  next part index to import (0-based); also = #parts done
 //   :job         {job, sha, part} of in-flight importFile
+//   :partAt      manual path: upsert items of the current part already written
 //   :recentS     JSON [id, ...] newest-first (from summary)
 //   :genres      JSON {genre: [id, ...]}
 
@@ -18,6 +19,7 @@ const K = {
   refreshDue: "kawaii:refreshDue",
   importPart: "kawaii:importPart",
   job:        "kawaii:job",
+  partAt:     "kawaii:partAt",
   recentS:    "kawaii:recentS",
   genres:     "kawaii:genres",
 };
@@ -28,6 +30,9 @@ const INDEX_TTL_MS = 3 * 60 * 60 * 1000;    // re-fetch index after 3 h
 const INDEX_TIMEOUT_MS = 8_000;
 const POLL_INTERVAL_MS = 1_500;
 const POLL_MAX_ATTEMPTS = 10;
+const PART_TIMEOUT_MS = 15_000;
+const STEP_BUDGET_MS = 12_000; // a step must end before Kino's 20 s screenEvent / setupRun deadline
+const BATCH = 500;             // kino.catalog's most per upsert / remove
 
 function parse(raw, fallback) {
   if (raw == null) return fallback;
@@ -118,12 +123,70 @@ async function pollJob(jobId) {
   return st;
 }
 
+/** Kino 0.9.97+ imports a file itself (kino.catalog.importFile); an older Kino needs the manual path below. */
+const nativeImport = () => typeof kino.catalog.importFile === "function";
+
+/** Manual path: the decoded part being written, kept between steps (lost with the sandbox: then read again). */
+let open = /** @type {{ part: number, items: any[] } | null} */ (null);
+
 /**
- * One bounded step: downloads one part via native importFile or declares done.
+ * Manual path (no importFile): download, verify, decrypt and inflate part `part` once, then upsert its items in
+ * batches until the step's time budget ends. Resumes from :partAt (upserts are idempotent). True once fully written.
+ */
+async function importPartManually(p, part, catalogKey, t0) {
+  if (!open || open.part !== part) {
+    const r = await kino.fetch(p.url, { timeoutMs: PART_TIMEOUT_MS });
+    if (!r.ok) throw Object.assign(new Error("part HTTP " + r.status), { code: "download_failed" });
+    const body = r.base64();
+    if (kino.crypto.hash("sha256", body, { inputEncoding: "base64" }) !== p.sha256) {
+      throw Object.assign(new Error("part: bad hash"), { code: "bad_hash" });
+    }
+    const gz = kino.crypto.decrypt("aes-256-gcm", {
+      key: catalogKey, keyEncoding: "hex", iv: p.iv, ivEncoding: "hex", data: body, outputEncoding: "base64",
+    });
+    const doc = JSON.parse(kino.crypto.gunzip(gz));
+    const remove = Array.isArray(doc.remove) ? doc.remove : [];
+    for (let i = 0; i < remove.length; i += BATCH) await kino.catalog.remove(remove.slice(i, i + BATCH));
+    open = { part, items: Array.isArray(doc.upsert) ? doc.upsert : [] };
+  }
+  let at = Number(kino.storage.get(K.partAt) ?? "0");
+  while (at < open.items.length && Date.now() - t0 < STEP_BUDGET_MS) {
+    await kino.catalog.upsert(open.items.slice(at, at + BATCH));
+    at += BATCH;
+    kino.storage.set(K.partAt, String(at));
+  }
+  if (at < open.items.length) return at / open.items.length;
+  open = null;
+  kino.storage.remove(K.partAt);
+  return 1;
+}
+
+/** Marks the import finished. */
+function finish(ix) {
+  kino.storage.set(K.seq, String(ix.head ?? ix.base.seq ?? Date.now()));
+  kino.storage.remove(K.refreshDue);
+  kino.storage.remove(K.job);
+  kino.storage.remove(K.partAt);
+  return { done: true, progress: 1, label: "Catálogo al día" };
+}
+
+/** Records part `part` as imported; true when it was the last one. */
+function partDone(p, part, total, summary) {
+  applySummary(summary ?? p.summary ?? []);
+  kino.storage.set(K.importPart, String(part + 1));
+  kino.storage.remove(K.job);
+  return part + 1 >= total;
+}
+
+const importing = (part, total) => `Importando catálogo: parte ${Math.min(part + 1, total)} de ${total}…`;
+
+/**
+ * One bounded step: imports (a slice of) one part, natively or manually, or declares done.
  * @param {{ catalogKey?: string }} [opts]
  * @returns {Promise<{ done: boolean, progress: number, label: string }>}
  */
 export async function step(opts = {}) {
+  const t0 = Date.now();
   const refreshDue = !!kino.storage.get(K.refreshDue);
   const seq        = Number(kino.storage.get(K.seq) ?? "0");
 
@@ -137,11 +200,17 @@ export async function step(opts = {}) {
   const total      = parts.length;
   let   part       = Number(kino.storage.get(K.importPart) ?? "0");
 
-  if (part >= total) {
-    kino.storage.set(K.seq, String(ix.head ?? ix.base.seq ?? Date.now()));
-    kino.storage.remove(K.refreshDue);
-    kino.storage.remove(K.job);
-    return { done: true, progress: 1, label: "Catálogo al día" };
+  if (part >= total) return finish(ix);
+
+  if (!nativeImport()) {
+    const p = parts[part];
+    const frac = await importPartManually(p, part, catalogKey, t0);
+    if (frac === 1) {
+      if (partDone(p, part, total)) return finish(ix);
+      part++;
+      return { done: false, progress: part / total, label: importing(part, total) };
+    }
+    return { done: false, progress: (part + frac) / total, label: importing(part, total) };
   }
 
   // Check for in-flight job from previous step call
@@ -149,28 +218,15 @@ export async function step(opts = {}) {
   if (inflight && inflight.part === part && inflight.job) {
     const st = await pollJob(inflight.job);
     if (st.state === "running") {
-      return { done: false, progress: part / total, label: `Importando parte ${part + 1} de ${total}…` };
+      return { done: false, progress: part / total, label: importing(part, total) };
     }
     if (st.state === "done" || st.state === "success") {
-      applySummary(inflight.summary ?? []);
+      if (partDone(parts[part], part, total, inflight.summary)) return finish(ix);
       part++;
-      kino.storage.set(K.importPart, String(part));
-      kino.storage.remove(K.job);
-      if (part >= total) {
-        kino.storage.set(K.seq, String(ix.head ?? ix.base.seq ?? Date.now()));
-        kino.storage.remove(K.refreshDue);
-        return { done: true, progress: 1, label: "Catálogo al día" };
-      }
     } else {
       // failed: clear job, retry next tick
       kino.storage.remove(K.job);
     }
-  }
-
-  if (part >= total) {
-    kino.storage.set(K.seq, String(ix.head ?? ix.base.seq ?? Date.now()));
-    kino.storage.remove(K.refreshDue);
-    return { done: true, progress: 1, label: "Catálogo al día" };
   }
 
   const p = parts[part];
@@ -186,19 +242,11 @@ export async function step(opts = {}) {
   // Try to poll once immediately (may already be done)
   const st = await pollJob(result.job);
   if (st.state === "done" || st.state === "success") {
-    applySummary(p.summary ?? st.summary ?? []);
+    if (partDone(p, part, total, p.summary ?? st.summary)) return finish(ix);
     part++;
-    kino.storage.set(K.importPart, String(part));
-    kino.storage.remove(K.job);
-    if (part >= total) {
-      kino.storage.set(K.seq, String(ix.head ?? ix.base.seq ?? Date.now()));
-      kino.storage.remove(K.refreshDue);
-      return { done: true, progress: 1, label: "Catálogo al día" };
-    }
   }
 
-  const progress = part / total;
-  return { done: false, progress, label: `Importando parte ${part + 1} de ${total}…` };
+  return { done: false, progress: part / total, label: importing(part, total) };
 }
 
 // ── Status ────────────────────────────────────────────────────────────────────
@@ -218,9 +266,9 @@ export function status() {
   const usable = done || part > 0;   // at least part 0 imported
 
   if (done)   return { ready: true,  usable: true,  importing: false, progress: 1,              label: "Catálogo al día" };
-  if (usable) return { ready: false, usable: true,  importing: true,  progress: total ? part / total : 0, label: `Parte ${part} de ${total} importada…` };
+  if (usable) return { ready: false, usable: true,  importing: true,  progress: total ? part / total : 0, label: importing(part, total) };
   if (part === 0 && kino.storage.get(K.index)) {
-    return { ready: false, usable: false, importing: true, progress: 0, label: "Descargando parte 0…" };
+    return { ready: false, usable: false, importing: true, progress: 0, label: "Descargando catálogo…" };
   }
   return { ready: false, usable: false, importing: false, progress: 0, label: "Sin catálogo" };
 }
@@ -232,4 +280,6 @@ export function markRefreshDue() {
   kino.storage.remove(K.importPart);
   kino.storage.remove(K.seq);
   kino.storage.remove(K.job);
+  kino.storage.remove(K.partAt);
+  open = null;
 }

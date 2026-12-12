@@ -1,90 +1,24 @@
-// Entry de Kawaii. Estructura calcada de Megavideo.
-import { step, status, getCatalogKey, markRefreshDue, getRecentS, getGenres } from "./catalog/sync.js";
+// Entry de Kawaii: catálogo offline (kino.catalog) + servidores embed resueltos por el resolutor de xuper.
+import { step, status, getCatalogKey, markRefreshDue } from "./catalog/sync.js";
 import { readHome, loadHome, homeStale } from "./data/home.js";
+import { img, isTitleRec, card, cards, homeRows, browseIds } from "./data/rows.js";
 import { homeView } from "./ui/home.js";
-const nope = (m) => { throw kino.error("not_found", m || "not_implemented"); };
 
 const PAGE = 20;
-/** Solo registros de título ("t:<id>" sin segundo colon): descarta key-pages y server records. */
-const isTitleRec = (r) => /^t:[^:]+$/.test(r.id);
 
-const TMDB = "https://image.tmdb.org/t/p/";
-/** Convierte path relativo de TMDB a URL completa; pasa URLs absolutas sin cambio. */
-function img(path, size) {
-  if (!path) return undefined;
-  return path.startsWith("http") ? path : TMDB + size + path;
-}
-
-function card(record) {
-  const d = record.data ?? {};
-  return {
-    id: record.id.replace(/^t:/, ""),
-    ref: "s:" + record.id.replace(/^t:/, ""),
-    title: record.title,
-    kind: d.kind ?? "series",
-    year: d.year ? Number(d.year) || d.year : undefined,
-    poster: img(d.poster, "w342"),
-    backdrop: img(d.backdrop, "w1280"),
-    overview: d.overview || undefined,
-    genres: d.genres?.length ? d.genres : undefined,
-    rating: undefined,
-    ids: d.ids?.mal || d.ids?.anilist ? d.ids : undefined,
-  };
-}
-
-const GENRE_MAP = { accion: "Acción", comedia: "Comedia", romance: "Romance", fantasia: "Fantasía" };
+/** The anime id of any kawaii ref: "s:<id>", "s:<id>:s1e5", "s:<id>:s1e5:alt2". */
+const animeIdOf = (ref) => String(ref).split(":")[1] ?? "";
 
 export async function home() {
-  const st = status();
-  if (!st.usable) return [];
-  const rows = [];
-
-  // Recientes: los primeros 20 de la lista recentS (ya ordenados más nuevos primero)
-  const recentIds = getRecentS().slice(0, 20);
-  if (recentIds.length) {
-    const recs = await kino.catalog.get(recentIds.map(id => `t:${id}`));
-    const recent = recs.filter(r => r && isTitleRec(r)).map(card);
-    if (recent.length) rows.push({ id: "browse.recent", title: "Recientes", ref: "browse:recent", items: recent });
-  }
-
-  // Filas por género desde la lista almacenada (clave = slug, e.g. "accion")
-  const genres = getGenres();
-  for (const [slug, label] of Object.entries(GENRE_MAP)) {
-    const genreIds = (genres[slug] ?? []).slice(0, 10);
-    if (!genreIds.length) continue;
-    const recs = await kino.catalog.get(genreIds.map(id => `t:${id}`));
-    const items = recs.filter(r => r && isTitleRec(r)).map(card);
-    if (items.length) rows.push({ id: "browse.genre." + slug, title: label, ref: "browse:genre:" + slug, items });
-  }
-  return rows;
+  if (!status().usable) return [];
+  return homeRows();
 }
 
 export async function browse(ref, cursor) {
   const offset = cursor ? parseInt(cursor, 10) || 0 : 0;
-
-  if (ref === "browse:recent") {
-    const allIds = getRecentS();
-    const page = allIds.slice(offset, offset + PAGE);
-    if (!page.length) return { items: [], next: undefined };
-    const recs = await kino.catalog.get(page.map(id => `t:${id}`));
-    const items = recs.filter(r => r && isTitleRec(r)).map(card);
-    const next = offset + PAGE < allIds.length ? String(offset + PAGE) : undefined;
-    return { items, next };
-  }
-
-  if (ref.startsWith("browse:genre:")) {
-    const slug = ref.slice("browse:genre:".length);
-    // genres list stores ids by slug; paginate using offset into that id list
-    const allIds = (getGenres()[slug] ?? []);
-    const page = allIds.slice(offset, offset + PAGE);
-    if (!page.length) return { items: [], next: undefined };
-    const recs = await kino.catalog.get(page.map(id => `t:${id}`));
-    const items = recs.filter(r => r && isTitleRec(r)).map(card);
-    const next = offset + PAGE < allIds.length ? String(offset + PAGE) : undefined;
-    return { items, next };
-  }
-
-  return { items: [], next: undefined };
+  const ids = browseIds(ref) ?? [];
+  const items = await cards(ids.slice(offset, offset + PAGE));
+  return { items, next: offset + PAGE < ids.length ? String(offset + PAGE) : undefined };
 }
 
 export async function search(query) {
@@ -95,12 +29,11 @@ export async function search(query) {
 }
 
 export async function details(ref) {
-  const animeId = ref.replace(/^s:/, "");
-  const recs = await kino.catalog.get(["t:" + animeId]);
-  if (!recs.length) return null;
-  const { title, data: d = {} } = recs[0];
+  const [rec] = await kino.catalog.get(["t:" + animeIdOf(ref)]);
+  if (!rec) return null;
+  const d = rec.data ?? {};
   return {
-    title,
+    title: rec.title,
     poster: img(d.poster, "w500"),
     backdrop: img(d.backdrop, "w1280"),
     genres: d.genres?.length ? d.genres : undefined,
@@ -110,85 +43,99 @@ export async function details(ref) {
   };
 }
 
+/** Kino reads the seasons from the episodes themselves, so no `seasons` list. */
 export async function episodes(ref) {
-  const animeId = ref.replace(/^s:/, "");
-  const title = (await kino.catalog.get(["t:" + animeId]))[0];
+  const animeId = animeIdOf(ref);
+  const [title] = await kino.catalog.get(["t:" + animeId]);
   if (!title) return { episodes: [] };
   const kp = title.data?.kp ?? 0;
-
-  const pageKeys = Array.from({ length: kp }, (_, j) => `t:${animeId}:k${j}`);
-  const pageRecs = pageKeys.length ? await kino.catalog.get(pageKeys) : [];
-  const epRefs = pageRecs.flatMap(r => r.data?.e ? r.data.e.split(",").filter(Boolean) : []);
-
-  const eps = epRefs.map(epRef => {
-    const m = /^s(\d+)e(\d+)$/.exec(epRef);
-    return m ? { season: +m[1], number: +m[2], ref: `s:${animeId}:${epRef}` } : null;
-  }).filter(Boolean);
-
+  const pageRecs = kp ? await kino.catalog.get(Array.from({ length: kp }, (_, j) => `t:${animeId}:k${j}`)) : [];
+  const eps = pageRecs
+    .flatMap((r) => (r.data?.e ? r.data.e.split(",") : []))
+    .map((epRef) => {
+      const m = /^s(\d+)e(\d+)$/.exec(epRef);
+      return m ? { season: +m[1], number: +m[2], ref: `s:${animeId}:${epRef}` } : null;
+    })
+    .filter(Boolean);
   eps.sort((a, b) => a.season - b.season || a.number - b.number);
-
-  const seasonNums = [...new Set(eps.map(e => e.season))];
-  const seasons = seasonNums.length > 1
-    ? seasonNums.map((n, i) => ({ id: `${animeId}s${n}`, ref: `s:${animeId}:season${n}`, title: `Temporada ${n}`, number: n, current: i === 0 }))
-    : undefined;
-
-  return { episodes: eps, ...(seasons ? { seasons } : {}) };
+  return { episodes: eps };
 }
 
-// --- resolve helpers ---
+// --- resolve ---
 
-/** Parsea un ref kawaii → { kind, animeId, epRef? } */
-function parseRef(ref) {
-  const parts = ref.split(":");
-  if (parts[0] === "m") return { kind: "movie", animeId: parts[1] };
-  const animeId = parts[1];
-  const third = parts[2];
-  // s<n>e<n> → already an epRef (also handles "s:a:s1e5:alt0" — third matches, ignore parts[3])
-  if (/^s\d+e\d+$/.test(third)) return { kind: "series", animeId, epRef: third };
-  // s:<animeId>:<season>:<episode>
-  return { kind: "series", animeId, epRef: `s${third}e${parts[3]}` };
+/** Parses an episode ref → { animeId, epRef, alt } ("s:<id>:s1e5[:alt<n>]" or "s:<id>:<season>:<episode>"). */
+export function parseRef(ref) {
+  const [, animeId, third, fourth] = String(ref).split(":");
+  if (/^s\d+e\d+$/.test(third ?? "")) {
+    const alt = /^alt(\d+)$/.exec(fourth ?? "");
+    return { animeId, epRef: third, alt: alt ? +alt[1] : 0 };
+  }
+  if (/^\d+$/.test(third ?? "") && /^\d+$/.test(fourth ?? "")) return { animeId, epRef: `s${third}e${fourth}`, alt: 0 };
+  return { animeId, epRef: null, alt: 0 };
 }
 
-/** Lee los servers de un episodio desde kino.catalog.
- * shortcut: data es {items:[...]}; si el app acepta arrays directos habría que añadir ese branch */
+/** The episode's servers, best language first (es > lat > sub > rest), stable within a language. */
 async function serversOf(animeId, epRef) {
-  const items = await kino.catalog.get([`e:${animeId}:${epRef}`]);
-  if (!items.length) return [];
-  const d = items[0].data;
-  if (Array.isArray(d)) return d;                       // app real (si permite arrays)
-  return Array.isArray(d?.items) ? d.items : [];        // wrapper {items:[...]} del shim/catalog
+  const [rec] = await kino.catalog.get([`e:${animeId}:${epRef}`]);
+  const d = rec?.data;
+  const list = Array.isArray(d) ? d : Array.isArray(d?.items) ? d.items : [];
+  const rank = (s) => (s.lang === "es" ? 0 : s.lang === "lat" ? 1 : s.lang === "sub" ? 2 : 3);
+  return list.filter((s) => s && typeof s.url === "string").sort((a, b) => rank(a) - rank(b));
 }
 
-/** Prioriza servers: es > lat > sub > otros; orden estable dentro de cada lang. */
-function rankServers(servers) {
-  const rank = (s) => s.lang === "es" ? 0 : s.lang === "lat" ? 1 : s.lang === "sub" ? 2 : 3;
-  return [...servers].sort((a, b) => rank(a) - rank(b));
+const LANGS = { es: "Español", lat: "Latino", sub: "Subtitulado" };
+/** "Server · Latino"; the published catalog also carries numeric lang codes, which say nothing to the person. */
+const labelOf = (s) => [s.server || "Servidor", LANGS[s.lang]].filter(Boolean).join(" · ").slice(0, 48);
+const RESOLVE_BUDGET_MS = 14_000; // resolve has 20 s; leave room for Kino's own checks
+
+/** The resolver plugin's first stream for an embed page as a KinoStream, or null (no stream, or no resolver). */
+async function viaResolver(embed) {
+  let res;
+  try { res = await kino.plugins.call("resolver", "resolve", { url: embed }); } catch (e) {
+    if (e && e.code === "provider_missing") throw e;
+    return null;
+  }
+  const s = (Array.isArray(res?.streams) ? res.streams : []).find((x) => x && x.url);
+  if (!s) return null;
+  const headers = {};
+  if (s.referer) headers.Referer = s.referer;
+  for (const h of Array.isArray(s.headers) ? s.headers : []) if (h && h.name) headers[h.name] = String(h.value);
+  return { url: s.url, ...(Object.keys(headers).length ? { headers } : {}) };
 }
 
-/** Construye un KinoStream desde el primer server + alternatives para el resto. */
-function buildStream(animeId, epRef, servers) {
-  const ranked = rankServers(servers);
-  const [first, ...rest] = ranked;
-  const alternatives = rest.map((s, i) => ({
-    label: `${s.server} (${s.lang})`,
-    ref: `s:${animeId}:${epRef}:alt${i + 1}`,
-  }));
-  return {
-    url: first.url,
-    mime: "text/html",
-    label: `${first.server} (${first.lang})`,
-    expiresInSeconds: 3600,
-    alternatives,
-  };
-}
-
-export async function resolve(ref, options) {
-  if (await kino.catalog.count() === 0) throw kino.error("not_available", "catalog not ready");
-  const { kind, animeId, epRef } = parseRef(ref);
-  if (kind !== "series" || !epRef) throw kino.error("not_found", "unsupported kind");
+export async function resolve(ref) {
+  const { animeId, epRef, alt } = parseRef(ref);
+  if (!epRef) throw kino.error("not_found", "not an episode ref");
   const servers = await serversOf(animeId, epRef);
   if (!servers.length) throw kino.error("not_found", `no servers for ${epRef}`);
-  return buildStream(animeId, epRef, servers);
+  const t0 = Date.now();
+
+  // A lazy copy (":alt<n>", n = server index + 1): just that server.
+  if (alt) {
+    const s = servers[alt - 1];
+    if (!s) throw kino.error("not_found", "no such server");
+    let st = null;
+    try { st = await viaResolver(s.url); } catch { return { embed: s.url, label: labelOf(s) }; }
+    if (!st) throw kino.error("unavailable", "server gave no stream");
+    return { ...st, label: labelOf(s), expiresInSeconds: 3600 };
+  }
+
+  // Same language as the best server only: Kino switches copies on its own, so a dub must never be an alternative.
+  const lang = servers[0].lang;
+  const same = servers.map((s, i) => ({ s, i })).filter((x) => x.s.lang === lang);
+  for (const { s, i } of same) {
+    if (Date.now() - t0 > RESOLVE_BUDGET_MS) break;
+    let st;
+    try { st = await viaResolver(s.url); } catch {
+      // No resolver installed: hand the page to Kino, which asks any installed resolver (or says one is needed).
+      return { embed: s.url, label: labelOf(s) };
+    }
+    if (!st) continue;
+    const alternatives = same.filter((x) => x.i !== i).slice(0, 8)
+      .map((x) => ({ label: labelOf(x.s), ref: `s:${animeId}:${epRef}:alt${x.i + 1}` }));
+    return { ...st, label: labelOf(s), expiresInSeconds: 3600, alternatives };
+  }
+  throw kino.error("unavailable", "no server gave a stream", { userMessage: "Ningún servidor respondió. Prueba más tarde." });
 }
 /** Progress gate view while the catalog is not ready. */
 function progressView(st, timer) {
@@ -213,19 +160,19 @@ export async function screen(arg) {
     return progressView(st, timer);
   }
 
-  // Catalog is usable (at least part 0 imported): try to load home
+  // Catalog is usable (at least part 0 imported). A copy read mid-import is re-read once more parts are in.
+  const v = st.ready ? "ready" : String(st.progress);
   let data = readHome();
-  if (!data || homeStale()) {
-    try { data = await loadHome(); } catch { /* catalog might be empty */ }
+  if (homeStale(v)) {
+    try { data = await loadHome(v); } catch { /* catalog might be empty */ }
   }
   // If no rows yet (catalog importing but content not ready), show progress
   if (!data || !data.rows || !data.rows.length) return progressView(st, timer);
   const tree = homeView(c, data);
-  if (tree && typeof tree === "object") {
-    const std = tree.every ? (Array.isArray(tree.every) ? tree.every : [tree.every]) : [];
-    return { ...tree, every: [...std, timer] };
-  }
-  return tree;
+  // The sync timer only while the import runs: a ready catalog has nothing to tick for.
+  if (st.ready || !tree || typeof tree !== "object") return tree;
+  const std = tree.every ? (Array.isArray(tree.every) ? tree.every : [tree.every]) : [];
+  return { ...tree, every: [...std, timer] };
 }
 
 export async function screenEvent(ev) {
@@ -234,7 +181,6 @@ export async function screenEvent(ev) {
   try {
     switch (name) {
       case "syncTick": {
-        const st = (ev && ev.state) || {};
         const catalogKey = getCatalogKey();
         let r;
         try { r = await step({ catalogKey }); }
@@ -283,4 +229,4 @@ export async function section() {
   return { rows, hero };
 }
 
-export async function settingsStatus(_key) { return null; }
+export async function settingsStatus() { return { indexStatus: status().label }; }

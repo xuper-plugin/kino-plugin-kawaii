@@ -98,15 +98,14 @@ test("episodes con kp=1 y una página de keys → episodios parseados correctame
   assert.equal(result.episodes[2].number, 3);
 });
 
-test("episodes con múltiples seasons → seasons array incluido", async () => {
+test("episodes con múltiples seasons → todas las temporadas en episodes, sin seasons", async () => {
   freshKino();
   await kino.catalog.upsert([
     titleRec("456", "Bleach", { kp: 1 }),
     { id: "t:456:k0", title: "", sort: 456, data: { e: "s1e1,s1e2,s2e1,s2e2" } },
   ]);
   const result = await mod.episodes("s:456");
-  assert.ok(Array.isArray(result.seasons), "seasons debe ser un array");
-  assert.equal(result.seasons.length, 2);
+  assert.equal(result.seasons, undefined); // Kino reads the seasons from the episodes
   assert.equal(result.episodes.length, 4);
   // Ordenados por season, number
   assert.equal(result.episodes[0].season, 1);

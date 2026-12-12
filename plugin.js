@@ -8,6 +8,7 @@ var K = {
   refreshDue: "kawaii:refreshDue",
   importPart: "kawaii:importPart",
   job: "kawaii:job",
+  partAt: "kawaii:partAt",
   recentS: "kawaii:recentS",
   genres: "kawaii:genres"
 };
@@ -17,6 +18,9 @@ var INDEX_TTL_MS = 3 * 60 * 60 * 1e3;
 var INDEX_TIMEOUT_MS = 8e3;
 var POLL_INTERVAL_MS = 1500;
 var POLL_MAX_ATTEMPTS = 10;
+var PART_TIMEOUT_MS = 15e3;
+var STEP_BUDGET_MS = 12e3;
+var BATCH = 500;
 function parse(raw, fallback) {
   if (raw == null) return fallback;
   try {
@@ -97,7 +101,59 @@ async function pollJob(jobId) {
   }
   return st;
 }
+var nativeImport = () => typeof kino.catalog.importFile === "function";
+var open = (
+  /** @type {{ part: number, items: any[] } | null} */
+  null
+);
+async function importPartManually(p, part, catalogKey, t0) {
+  if (!open || open.part !== part) {
+    const r = await kino.fetch(p.url, { timeoutMs: PART_TIMEOUT_MS });
+    if (!r.ok) throw Object.assign(new Error("part HTTP " + r.status), { code: "download_failed" });
+    const body = r.base64();
+    if (kino.crypto.hash("sha256", body, { inputEncoding: "base64" }) !== p.sha256) {
+      throw Object.assign(new Error("part: bad hash"), { code: "bad_hash" });
+    }
+    const gz = kino.crypto.decrypt("aes-256-gcm", {
+      key: catalogKey,
+      keyEncoding: "hex",
+      iv: p.iv,
+      ivEncoding: "hex",
+      data: body,
+      outputEncoding: "base64"
+    });
+    const doc = JSON.parse(kino.crypto.gunzip(gz));
+    const remove = Array.isArray(doc.remove) ? doc.remove : [];
+    for (let i = 0; i < remove.length; i += BATCH) await kino.catalog.remove(remove.slice(i, i + BATCH));
+    open = { part, items: Array.isArray(doc.upsert) ? doc.upsert : [] };
+  }
+  let at = Number(kino.storage.get(K.partAt) ?? "0");
+  while (at < open.items.length && Date.now() - t0 < STEP_BUDGET_MS) {
+    await kino.catalog.upsert(open.items.slice(at, at + BATCH));
+    at += BATCH;
+    kino.storage.set(K.partAt, String(at));
+  }
+  if (at < open.items.length) return at / open.items.length;
+  open = null;
+  kino.storage.remove(K.partAt);
+  return 1;
+}
+function finish(ix) {
+  kino.storage.set(K.seq, String(ix.head ?? ix.base.seq ?? Date.now()));
+  kino.storage.remove(K.refreshDue);
+  kino.storage.remove(K.job);
+  kino.storage.remove(K.partAt);
+  return { done: true, progress: 1, label: "Cat\xE1logo al d\xEDa" };
+}
+function partDone(p, part, total, summary) {
+  applySummary(summary ?? p.summary ?? []);
+  kino.storage.set(K.importPart, String(part + 1));
+  kino.storage.remove(K.job);
+  return part + 1 >= total;
+}
+var importing = (part, total) => `Importando cat\xE1logo: parte ${Math.min(part + 1, total)} de ${total}\u2026`;
 async function step(opts = {}) {
+  const t0 = Date.now();
   const refreshDue = !!kino.storage.get(K.refreshDue);
   const seq = Number(kino.storage.get(K.seq) ?? "0");
   if (seq > 0 && !refreshDue) {
@@ -108,36 +164,29 @@ async function step(opts = {}) {
   const parts = ix.base.parts;
   const total = parts.length;
   let part = Number(kino.storage.get(K.importPart) ?? "0");
-  if (part >= total) {
-    kino.storage.set(K.seq, String(ix.head ?? ix.base.seq ?? Date.now()));
-    kino.storage.remove(K.refreshDue);
-    kino.storage.remove(K.job);
-    return { done: true, progress: 1, label: "Cat\xE1logo al d\xEDa" };
+  if (part >= total) return finish(ix);
+  if (!nativeImport()) {
+    const p2 = parts[part];
+    const frac = await importPartManually(p2, part, catalogKey, t0);
+    if (frac === 1) {
+      if (partDone(p2, part, total)) return finish(ix);
+      part++;
+      return { done: false, progress: part / total, label: importing(part, total) };
+    }
+    return { done: false, progress: (part + frac) / total, label: importing(part, total) };
   }
   const inflight = parse(kino.storage.get(K.job), null);
   if (inflight && inflight.part === part && inflight.job) {
     const st2 = await pollJob(inflight.job);
     if (st2.state === "running") {
-      return { done: false, progress: part / total, label: `Importando parte ${part + 1} de ${total}\u2026` };
+      return { done: false, progress: part / total, label: importing(part, total) };
     }
     if (st2.state === "done" || st2.state === "success") {
-      applySummary(inflight.summary ?? []);
+      if (partDone(parts[part], part, total, inflight.summary)) return finish(ix);
       part++;
-      kino.storage.set(K.importPart, String(part));
-      kino.storage.remove(K.job);
-      if (part >= total) {
-        kino.storage.set(K.seq, String(ix.head ?? ix.base.seq ?? Date.now()));
-        kino.storage.remove(K.refreshDue);
-        return { done: true, progress: 1, label: "Cat\xE1logo al d\xEDa" };
-      }
     } else {
       kino.storage.remove(K.job);
     }
-  }
-  if (part >= total) {
-    kino.storage.set(K.seq, String(ix.head ?? ix.base.seq ?? Date.now()));
-    kino.storage.remove(K.refreshDue);
-    return { done: true, progress: 1, label: "Cat\xE1logo al d\xEDa" };
   }
   const p = parts[part];
   const result = await kino.catalog.importFile({
@@ -149,18 +198,10 @@ async function step(opts = {}) {
   kino.storage.set(K.job, JSON.stringify({ job: result.job, part, summary: p.summary ?? null }));
   const st = await pollJob(result.job);
   if (st.state === "done" || st.state === "success") {
-    applySummary(p.summary ?? st.summary ?? []);
+    if (partDone(p, part, total, p.summary ?? st.summary)) return finish(ix);
     part++;
-    kino.storage.set(K.importPart, String(part));
-    kino.storage.remove(K.job);
-    if (part >= total) {
-      kino.storage.set(K.seq, String(ix.head ?? ix.base.seq ?? Date.now()));
-      kino.storage.remove(K.refreshDue);
-      return { done: true, progress: 1, label: "Cat\xE1logo al d\xEDa" };
-    }
   }
-  const progress = part / total;
-  return { done: false, progress, label: `Importando parte ${part + 1} de ${total}\u2026` };
+  return { done: false, progress: part / total, label: importing(part, total) };
 }
 function status() {
   const seq = Number(kino.storage.get(K.seq) ?? "0");
@@ -171,9 +212,9 @@ function status() {
   const done = seq > 0 && !refreshDue;
   const usable = done || part > 0;
   if (done) return { ready: true, usable: true, importing: false, progress: 1, label: "Cat\xE1logo al d\xEDa" };
-  if (usable) return { ready: false, usable: true, importing: true, progress: total ? part / total : 0, label: `Parte ${part} de ${total} importada\u2026` };
+  if (usable) return { ready: false, usable: true, importing: true, progress: total ? part / total : 0, label: importing(part, total) };
   if (part === 0 && kino.storage.get(K.index)) {
-    return { ready: false, usable: false, importing: true, progress: 0, label: "Descargando parte 0\u2026" };
+    return { ready: false, usable: false, importing: true, progress: 0, label: "Descargando cat\xE1logo\u2026" };
   }
   return { ready: false, usable: false, importing: false, progress: 0, label: "Sin cat\xE1logo" };
 }
@@ -183,25 +224,78 @@ function markRefreshDue() {
   kino.storage.remove(K.importPart);
   kino.storage.remove(K.seq);
   kino.storage.remove(K.job);
+  kino.storage.remove(K.partAt);
+  open = null;
 }
 
 // src/data/rows.js
-function card(m) {
-  const id = m.i || String(m.id || "");
-  const isMovie = m.kind === "movie";
-  const ref = isMovie ? `m:${id}` : `s:${id}:s1e1`;
-  const c = { id: (isMovie ? "m" : "s") + id, ref, kind: m.kind || "series", title: m.title || "", year: m.year };
-  if (m.poster) c.poster = m.poster;
-  if (m.backdrop) c.backdrop = m.backdrop;
-  return c;
+var TMDB = "https://image.tmdb.org/t/p/";
+function img(path, size) {
+  if (!path) return void 0;
+  return path.startsWith("http") ? path : TMDB + size + path;
+}
+var isTitleRec = (r) => !!r && /^t:[^:]+$/.test(r.id);
+function card(record) {
+  const d = record.data ?? {};
+  const id = record.id.replace(/^t:/, "");
+  return {
+    id,
+    ref: "s:" + id,
+    title: record.title,
+    kind: d.kind ?? "series",
+    year: d.year ? Number(d.year) || d.year : void 0,
+    poster: img(d.poster, "w342"),
+    backdrop: img(d.backdrop, "w1280"),
+    overview: d.overview || void 0,
+    genres: d.genres?.length ? d.genres : void 0,
+    ids: d.ids?.mal || d.ids?.anilist ? d.ids : void 0
+  };
+}
+async function cards(ids) {
+  if (!ids.length) return [];
+  const recs = await kino.catalog.get(ids.map((id) => "t:" + id));
+  return recs.filter(isTitleRec).map(card);
+}
+var GENRES = [
+  ["accion", "Acci\xF3n", "Action"],
+  ["fantasia", "Fantas\xEDa", "Fantasy"],
+  ["comedia", "Comedia", "Comedy"],
+  ["isekai", "Isekai", "Isekai"],
+  ["romance", "Romance", "Romance"],
+  ["aventura", "Aventura", "Adventure"],
+  ["shounen", "Shounen", "Shounen"],
+  ["escolar", "Escolar", "School"],
+  ["drama", "Drama", "Drama"],
+  ["sobrenatural", "Sobrenatural", "Supernatural"],
+  ["misterio", "Misterio", "Mystery"],
+  ["ciencia-ficcion", "Ciencia ficci\xF3n", "Sci-fi"],
+  ["deportes", "Deportes", "Sports"],
+  ["seinen", "Seinen", "Seinen"],
+  ["psicologico", "Psicol\xF3gico", "Psychological"]
+];
+var ROW_ITEMS = 20;
+async function homeRows() {
+  const rows = [];
+  const recent = await cards(getRecentS().slice(0, ROW_ITEMS));
+  if (recent.length) rows.push({ id: "browse.recent", title: "Recientes", titleEn: "Recent", ref: "browse:recent", items: recent });
+  const genres = getGenres();
+  for (const [slug2, label, labelEn] of GENRES) {
+    const items = await cards((genres[slug2] ?? []).slice(0, ROW_ITEMS));
+    if (items.length) rows.push({ id: "browse.genre." + slug2, title: label, titleEn: labelEn, ref: "browse:genre:" + slug2, items });
+  }
+  return rows;
+}
+function browseIds(ref) {
+  if (ref === "browse:recent") return getRecentS();
+  if (ref.startsWith("browse:genre:")) return getGenres()[ref.slice("browse:genre:".length)] ?? [];
+  return null;
 }
 
 // src/data/home.js
 var KEY = "kawaii:ui:home";
 var MAX_AGE_MS = 10 * 60 * 1e3;
-var RECENT_LIMIT = 50;
 var memo = (
-  /** @type {{ at: number, rows: any[], fresh: any[] } | null} */
+  /** @type {{ at: number, v: string, rows: any[] } | null} */
   null
 );
 function readHome() {
@@ -210,7 +304,7 @@ function readHome() {
     const v = kino.storage.get(KEY);
     if (v) {
       const d = JSON.parse(v);
-      if (d && Array.isArray(d.rows) && Array.isArray(d.fresh)) {
+      if (d && Array.isArray(d.rows)) {
         memo = d;
         return memo;
       }
@@ -219,17 +313,12 @@ function readHome() {
   }
   return null;
 }
-function homeStale() {
+function homeStale(v) {
   const d = readHome();
-  return !d || Date.now() - Number(d.at) > MAX_AGE_MS;
+  return !d || d.v !== v || Date.now() - Number(d.at) > MAX_AGE_MS;
 }
-async function loadHome() {
-  const { items } = await kino.catalog.search({ q: "", limit: RECENT_LIMIT, order: "newest" });
-  const titleItems = items.filter((it) => it && it.id && /^t:[^:]+$/.test(it.id));
-  const cards = titleItems.map((it) => card({ ...it.data, i: it.id.slice(2) }));
-  const rows = cards.length ? [{ id: "recent", title: "Reci\xE9n agregadas", titleEn: "Recently added", ref: "browse:recent", items: cards }] : [];
-  const fresh = cards.filter((c) => c.backdrop).slice(0, 8);
-  const data = { at: Date.now(), rows, fresh };
+async function loadHome(v) {
+  const data = { at: Date.now(), v, rows: await homeRows() };
   memo = data;
   try {
     kino.storage.set(KEY, JSON.stringify(data));
@@ -369,7 +458,7 @@ function railNode(row, { wide = false } = {}) {
   const titleEn = row.titleEn || row.title;
   return { type: "titleRail", key, title: row.title, titleEn, ...row.ref ? { ref: row.ref } : {}, items };
 }
-function homeRows(data) {
+function homeRows2(data) {
   if (!data || !Array.isArray(data.rows)) return [];
   return data.rows.filter((r) => r.items && r.items.length > 0).map((r) => railNode(r));
 }
@@ -394,7 +483,7 @@ function homeView(ctx, data, { section: section2 = "home" } = {}) {
   const state = ctx && ctx.state || {};
   const side = { top: 0, bottom: 0, start: sp(16 + c.insets.left), end: sp(16 + c.insets.right) };
   const failed = !data && state.homeFailed === true;
-  const rows = data ? homeRows(data) : failed ? [{
+  const rows = data ? homeRows2(data) : failed ? [{
     type: "MaterialBanner",
     key: "loadFailed",
     role: "error",
@@ -412,85 +501,29 @@ function homeView(ctx, data, { section: section2 = "home" } = {}) {
 
 // src/plugin.js
 var PAGE = 20;
-var isTitleRec = (r) => /^t:[^:]+$/.test(r.id);
-var TMDB = "https://image.tmdb.org/t/p/";
-function img(path, size) {
-  if (!path) return void 0;
-  return path.startsWith("http") ? path : TMDB + size + path;
-}
-function card2(record) {
-  const d = record.data ?? {};
-  return {
-    id: record.id.replace(/^t:/, ""),
-    ref: "s:" + record.id.replace(/^t:/, ""),
-    title: record.title,
-    kind: d.kind ?? "series",
-    year: d.year ? Number(d.year) || d.year : void 0,
-    poster: img(d.poster, "w342"),
-    backdrop: img(d.backdrop, "w1280"),
-    overview: d.overview || void 0,
-    genres: d.genres?.length ? d.genres : void 0,
-    rating: void 0,
-    ids: d.ids?.mal || d.ids?.anilist ? d.ids : void 0
-  };
-}
-var GENRE_MAP = { accion: "Acci\xF3n", comedia: "Comedia", romance: "Romance", fantasia: "Fantas\xEDa" };
+var animeIdOf = (ref) => String(ref).split(":")[1] ?? "";
 async function home() {
-  const st = status();
-  if (!st.usable) return [];
-  const rows = [];
-  const recentIds = getRecentS().slice(0, 20);
-  if (recentIds.length) {
-    const recs = await kino.catalog.get(recentIds.map((id) => `t:${id}`));
-    const recent = recs.filter((r) => r && isTitleRec(r)).map(card2);
-    if (recent.length) rows.push({ id: "browse.recent", title: "Recientes", ref: "browse:recent", items: recent });
-  }
-  const genres = getGenres();
-  for (const [slug2, label] of Object.entries(GENRE_MAP)) {
-    const genreIds = (genres[slug2] ?? []).slice(0, 10);
-    if (!genreIds.length) continue;
-    const recs = await kino.catalog.get(genreIds.map((id) => `t:${id}`));
-    const items = recs.filter((r) => r && isTitleRec(r)).map(card2);
-    if (items.length) rows.push({ id: "browse.genre." + slug2, title: label, ref: "browse:genre:" + slug2, items });
-  }
-  return rows;
+  if (!status().usable) return [];
+  return homeRows();
 }
 async function browse(ref, cursor) {
   const offset = cursor ? parseInt(cursor, 10) || 0 : 0;
-  if (ref === "browse:recent") {
-    const allIds = getRecentS();
-    const page = allIds.slice(offset, offset + PAGE);
-    if (!page.length) return { items: [], next: void 0 };
-    const recs = await kino.catalog.get(page.map((id) => `t:${id}`));
-    const items = recs.filter((r) => r && isTitleRec(r)).map(card2);
-    const next = offset + PAGE < allIds.length ? String(offset + PAGE) : void 0;
-    return { items, next };
-  }
-  if (ref.startsWith("browse:genre:")) {
-    const slug2 = ref.slice("browse:genre:".length);
-    const allIds = getGenres()[slug2] ?? [];
-    const page = allIds.slice(offset, offset + PAGE);
-    if (!page.length) return { items: [], next: void 0 };
-    const recs = await kino.catalog.get(page.map((id) => `t:${id}`));
-    const items = recs.filter((r) => r && isTitleRec(r)).map(card2);
-    const next = offset + PAGE < allIds.length ? String(offset + PAGE) : void 0;
-    return { items, next };
-  }
-  return { items: [], next: void 0 };
+  const ids = browseIds(ref) ?? [];
+  const items = await cards(ids.slice(offset, offset + PAGE));
+  return { items, next: offset + PAGE < ids.length ? String(offset + PAGE) : void 0 };
 }
 async function search(query) {
   if (!status().usable) return [];
   const offset = query.cursor ? parseInt(query.cursor, 10) || 0 : 0;
   const { items } = await kino.catalog.search({ q: query.q, limit: 50, offset });
-  return items.filter(isTitleRec).map(card2);
+  return items.filter(isTitleRec).map(card);
 }
 async function details(ref) {
-  const animeId = ref.replace(/^s:/, "");
-  const recs = await kino.catalog.get(["t:" + animeId]);
-  if (!recs.length) return null;
-  const { title, data: d = {} } = recs[0];
+  const [rec] = await kino.catalog.get(["t:" + animeIdOf(ref)]);
+  if (!rec) return null;
+  const d = rec.data ?? {};
   return {
-    title,
+    title: rec.title,
     poster: img(d.poster, "w500"),
     backdrop: img(d.backdrop, "w1280"),
     genres: d.genres?.length ? d.genres : void 0,
@@ -500,63 +533,85 @@ async function details(ref) {
   };
 }
 async function episodes(ref) {
-  const animeId = ref.replace(/^s:/, "");
-  const title = (await kino.catalog.get(["t:" + animeId]))[0];
+  const animeId = animeIdOf(ref);
+  const [title] = await kino.catalog.get(["t:" + animeId]);
   if (!title) return { episodes: [] };
   const kp = title.data?.kp ?? 0;
-  const pageKeys = Array.from({ length: kp }, (_, j) => `t:${animeId}:k${j}`);
-  const pageRecs = pageKeys.length ? await kino.catalog.get(pageKeys) : [];
-  const epRefs = pageRecs.flatMap((r) => r.data?.e ? r.data.e.split(",").filter(Boolean) : []);
-  const eps = epRefs.map((epRef) => {
+  const pageRecs = kp ? await kino.catalog.get(Array.from({ length: kp }, (_, j) => `t:${animeId}:k${j}`)) : [];
+  const eps = pageRecs.flatMap((r) => r.data?.e ? r.data.e.split(",") : []).map((epRef) => {
     const m = /^s(\d+)e(\d+)$/.exec(epRef);
     return m ? { season: +m[1], number: +m[2], ref: `s:${animeId}:${epRef}` } : null;
   }).filter(Boolean);
   eps.sort((a, b) => a.season - b.season || a.number - b.number);
-  const seasonNums = [...new Set(eps.map((e) => e.season))];
-  const seasons = seasonNums.length > 1 ? seasonNums.map((n, i) => ({ id: `${animeId}s${n}`, ref: `s:${animeId}:season${n}`, title: `Temporada ${n}`, number: n, current: i === 0 })) : void 0;
-  return { episodes: eps, ...seasons ? { seasons } : {} };
+  return { episodes: eps };
 }
 function parseRef(ref) {
-  const parts = ref.split(":");
-  if (parts[0] === "m") return { kind: "movie", animeId: parts[1] };
-  const animeId = parts[1];
-  const third = parts[2];
-  if (/^s\d+e\d+$/.test(third)) return { kind: "series", animeId, epRef: third };
-  return { kind: "series", animeId, epRef: `s${third}e${parts[3]}` };
+  const [, animeId, third, fourth] = String(ref).split(":");
+  if (/^s\d+e\d+$/.test(third ?? "")) {
+    const alt = /^alt(\d+)$/.exec(fourth ?? "");
+    return { animeId, epRef: third, alt: alt ? +alt[1] : 0 };
+  }
+  if (/^\d+$/.test(third ?? "") && /^\d+$/.test(fourth ?? "")) return { animeId, epRef: `s${third}e${fourth}`, alt: 0 };
+  return { animeId, epRef: null, alt: 0 };
 }
 async function serversOf(animeId, epRef) {
-  const items = await kino.catalog.get([`e:${animeId}:${epRef}`]);
-  if (!items.length) return [];
-  const d = items[0].data;
-  if (Array.isArray(d)) return d;
-  return Array.isArray(d?.items) ? d.items : [];
-}
-function rankServers(servers) {
+  const [rec] = await kino.catalog.get([`e:${animeId}:${epRef}`]);
+  const d = rec?.data;
+  const list = Array.isArray(d) ? d : Array.isArray(d?.items) ? d.items : [];
   const rank = (s) => s.lang === "es" ? 0 : s.lang === "lat" ? 1 : s.lang === "sub" ? 2 : 3;
-  return [...servers].sort((a, b) => rank(a) - rank(b));
+  return list.filter((s) => s && typeof s.url === "string").sort((a, b) => rank(a) - rank(b));
 }
-function buildStream(animeId, epRef, servers) {
-  const ranked = rankServers(servers);
-  const [first, ...rest] = ranked;
-  const alternatives = rest.map((s, i) => ({
-    label: `${s.server} (${s.lang})`,
-    ref: `s:${animeId}:${epRef}:alt${i + 1}`
-  }));
-  return {
-    url: first.url,
-    mime: "text/html",
-    label: `${first.server} (${first.lang})`,
-    expiresInSeconds: 3600,
-    alternatives
-  };
+var LANGS = { es: "Espa\xF1ol", lat: "Latino", sub: "Subtitulado" };
+var labelOf = (s) => [s.server || "Servidor", LANGS[s.lang]].filter(Boolean).join(" \xB7 ").slice(0, 48);
+var RESOLVE_BUDGET_MS = 14e3;
+async function viaResolver(embed) {
+  let res;
+  try {
+    res = await kino.plugins.call("resolver", "resolve", { url: embed });
+  } catch (e) {
+    if (e && e.code === "provider_missing") throw e;
+    return null;
+  }
+  const s = (Array.isArray(res?.streams) ? res.streams : []).find((x) => x && x.url);
+  if (!s) return null;
+  const headers = {};
+  if (s.referer) headers.Referer = s.referer;
+  for (const h of Array.isArray(s.headers) ? s.headers : []) if (h && h.name) headers[h.name] = String(h.value);
+  return { url: s.url, ...Object.keys(headers).length ? { headers } : {} };
 }
-async function resolve(ref, options) {
-  if (await kino.catalog.count() === 0) throw kino.error("not_available", "catalog not ready");
-  const { kind, animeId, epRef } = parseRef(ref);
-  if (kind !== "series" || !epRef) throw kino.error("not_found", "unsupported kind");
+async function resolve(ref) {
+  const { animeId, epRef, alt } = parseRef(ref);
+  if (!epRef) throw kino.error("not_found", "not an episode ref");
   const servers = await serversOf(animeId, epRef);
   if (!servers.length) throw kino.error("not_found", `no servers for ${epRef}`);
-  return buildStream(animeId, epRef, servers);
+  const t0 = Date.now();
+  if (alt) {
+    const s = servers[alt - 1];
+    if (!s) throw kino.error("not_found", "no such server");
+    let st = null;
+    try {
+      st = await viaResolver(s.url);
+    } catch {
+      return { embed: s.url, label: labelOf(s) };
+    }
+    if (!st) throw kino.error("unavailable", "server gave no stream");
+    return { ...st, label: labelOf(s), expiresInSeconds: 3600 };
+  }
+  const lang = servers[0].lang;
+  const same = servers.map((s, i) => ({ s, i })).filter((x) => x.s.lang === lang);
+  for (const { s, i } of same) {
+    if (Date.now() - t0 > RESOLVE_BUDGET_MS) break;
+    let st;
+    try {
+      st = await viaResolver(s.url);
+    } catch {
+      return { embed: s.url, label: labelOf(s) };
+    }
+    if (!st) continue;
+    const alternatives = same.filter((x) => x.i !== i).slice(0, 8).map((x) => ({ label: labelOf(x.s), ref: `s:${animeId}:${epRef}:alt${x.i + 1}` }));
+    return { ...st, label: labelOf(s), expiresInSeconds: 3600, alternatives };
+  }
+  throw kino.error("unavailable", "no server gave a stream", { userMessage: "Ning\xFAn servidor respondi\xF3. Prueba m\xE1s tarde." });
 }
 function progressView(st, timer) {
   const pct = st.progress != null ? Math.round(st.progress * 100) : 0;
@@ -581,27 +636,25 @@ async function screen(arg) {
   if (!st.usable) {
     return progressView(st, timer);
   }
+  const v = st.ready ? "ready" : String(st.progress);
   let data = readHome();
-  if (!data || homeStale()) {
+  if (homeStale(v)) {
     try {
-      data = await loadHome();
+      data = await loadHome(v);
     } catch {
     }
   }
   if (!data || !data.rows || !data.rows.length) return progressView(st, timer);
   const tree = homeView(c, data);
-  if (tree && typeof tree === "object") {
-    const std = tree.every ? Array.isArray(tree.every) ? tree.every : [tree.every] : [];
-    return { ...tree, every: [...std, timer] };
-  }
-  return tree;
+  if (st.ready || !tree || typeof tree !== "object") return tree;
+  const std = tree.every ? Array.isArray(tree.every) ? tree.every : [tree.every] : [];
+  return { ...tree, every: [...std, timer] };
 }
 async function screenEvent(ev) {
   const name = ev && (ev.name != null ? ev.name : ev.event != null ? ev.event : ev.type);
   try {
     switch (name) {
       case "syncTick": {
-        const st = ev && ev.state || {};
         const catalogKey = getCatalogKey();
         let r;
         try {
@@ -655,14 +708,15 @@ async function section() {
   const hero = rows.flatMap((r) => r.items ?? []).find((it) => it.backdrop);
   return { rows, hero };
 }
-async function settingsStatus(_key) {
-  return null;
+async function settingsStatus() {
+  return { indexStatus: status().label };
 }
 export {
   browse,
   details,
   episodes,
   home,
+  parseRef,
   resolve,
   screen,
   screenEvent,
