@@ -12,6 +12,9 @@ import { exOf, results, exploreTree, EX_EVENTS, EX_MAX, PAGE_N } from "./explore
 import { noteSeen } from "./data/seen.js";
 import { isSupporter, enter, paywallView, isEs, BLOCKED, KOFI, CAFECITO } from "./paywall.js";
 import { GENRES } from "./data/rows.js";
+import { nameOf } from "./genres.js";
+/** A title's genre names (the catalog keeps slugs: "ciencia-ficcion" → "Ciencia ficción"). */
+const genreNames = (g) => (Array.isArray(g) && g.length ? g.map((x) => nameOf(x, true)) : undefined);
 import { shell } from "./ui/shell.js";
 
 const PAGE = 20;
@@ -78,7 +81,7 @@ export async function details(ref) {
     title: rec ? rec.title : d.title,
     poster: img(d.poster, "w500"),
     backdrop: img(d.backdrop, "w1280"),
-    genres: d.genres?.length ? d.genres : undefined,
+    genres: genreNames(d.genres),
     year: d.year ? Number(d.year) || d.year : undefined,
     ids: d.ids?.mal || d.ids?.anilist ? d.ids : undefined,
     overview: d.overview || undefined,
@@ -91,7 +94,7 @@ async function titleEpisodes(animeId) {
   if (!title) return null;
   const kp = title.data?.kp ?? 0;
   const pageRecs = kp ? await kino.catalog.get(Array.from({ length: kp }, (_, j) => `t:${animeId}:k${j}`)) : [];
-  return { data: title.data ?? {}, keys: pageRecs.flatMap((r) => (r.data?.e ? r.data.e.split(",") : [])) };
+  return { title: title.title, data: title.data ?? {}, keys: pageRecs.flatMap((r) => (r.data?.e ? r.data.e.split(",") : [])) };
 }
 /** The episode refs ("s1e5") of a title, in order; null when the catalog does not have the title. */
 const episodeKeys = async (animeId) => (await titleEpisodes(animeId))?.keys ?? null;
@@ -114,7 +117,17 @@ export async function episodes(ref) {
     })
     .filter(Boolean);
   eps.sort((a, b) => a.season - b.season || a.number - b.number);
-  return { episodes: eps };
+  // Kino draws a series page's header from this block (it calls details() for movies only)
+  const d = t.data;
+  const series = {
+    title: t.title,
+    ...(d.poster ? { poster: img(d.poster, "w500") } : {}),
+    ...(d.backdrop ? { backdrop: img(d.backdrop, "w1280") } : {}),
+    ...(d.overview ? { overview: d.overview } : {}),
+    ...(Number(d.year) ? { year: Number(d.year) } : {}),
+    ...(d.genres?.length ? { genres: genreNames(d.genres) } : {}),
+  };
+  return { episodes: eps, series };
 }
 
 // --- resolve ---

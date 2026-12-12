@@ -1390,6 +1390,7 @@ function paywallView(ctx) {
 }
 
 // src/plugin.js
+var genreNames = (g) => Array.isArray(g) && g.length ? g.map((x) => nameOf(x, true)) : void 0;
 var PAGE = 20;
 var animeIdOf = (ref) => String(ref).split(":")[1] ?? "";
 async function home() {
@@ -1445,7 +1446,7 @@ async function details(ref) {
     title: rec ? rec.title : d.title,
     poster: img(d.poster, "w500"),
     backdrop: img(d.backdrop, "w1280"),
-    genres: d.genres?.length ? d.genres : void 0,
+    genres: genreNames(d.genres),
     year: d.year ? Number(d.year) || d.year : void 0,
     ids: d.ids?.mal || d.ids?.anilist ? d.ids : void 0,
     overview: d.overview || void 0
@@ -1456,7 +1457,7 @@ async function titleEpisodes(animeId) {
   if (!title) return null;
   const kp = title.data?.kp ?? 0;
   const pageRecs = kp ? await kino.catalog.get(Array.from({ length: kp }, (_, j) => `t:${animeId}:k${j}`)) : [];
-  return { data: title.data ?? {}, keys: pageRecs.flatMap((r) => r.data?.e ? r.data.e.split(",") : []) };
+  return { title: title.title, data: title.data ?? {}, keys: pageRecs.flatMap((r) => r.data?.e ? r.data.e.split(",") : []) };
 }
 var episodeKeys = async (animeId) => (await titleEpisodes(animeId))?.keys ?? null;
 async function episodes(ref) {
@@ -1473,7 +1474,16 @@ async function episodes(ref) {
     return m ? { season: +m[1], number: +m[2], ref: `s:${animeId}:${epRef}`, ...still ? { still } : {} } : null;
   }).filter(Boolean);
   eps.sort((a, b) => a.season - b.season || a.number - b.number);
-  return { episodes: eps };
+  const d = t.data;
+  const series = {
+    title: t.title,
+    ...d.poster ? { poster: img(d.poster, "w500") } : {},
+    ...d.backdrop ? { backdrop: img(d.backdrop, "w1280") } : {},
+    ...d.overview ? { overview: d.overview } : {},
+    ...Number(d.year) ? { year: Number(d.year) } : {},
+    ...d.genres?.length ? { genres: genreNames(d.genres) } : {}
+  };
+  return { episodes: eps, series };
 }
 function parseRef(ref) {
   const [, animeId, third, fourth] = String(ref).split(":");

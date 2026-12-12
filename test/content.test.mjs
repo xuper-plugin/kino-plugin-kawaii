@@ -199,3 +199,22 @@ test("each episode shows the anime's backdrop as its picture (the source has no 
   const { episodes } = await mod.episodes("s:77");
   assert.deepEqual(episodes.map((e) => e.still), ["https://image.tmdb.org/t/p/w780/b.jpg", "https://image.tmdb.org/t/p/w780/b.jpg"]);
 });
+
+test("episodes() carries the series block: Kino draws a series page's header from it (details() is for movies)", async () => {
+  await seededKino([
+    titleRec("78", "Chitose", { kp: 1, backdrop: "/b.jpg", poster: "/p.jpg", overview: "Sinopsis", year: 2025, genres: ["romance"] }),
+    { id: "t:78:k0", title: "", sort: 78, data: { e: "s1e1" } },
+  ]);
+  const { series } = await mod.episodes("s:78");
+  assert.equal(series.title, "Chitose");
+  assert.equal(series.backdrop, "https://image.tmdb.org/t/p/w1280/b.jpg");
+  assert.equal(series.poster, "https://image.tmdb.org/t/p/w500/p.jpg");
+  assert.equal(series.overview, "Sinopsis");
+  assert.equal(series.year, 2025);
+  assert.deepEqual(series.genres, ["Romance"], "names, not slugs");
+});
+
+test("details() names its genres too (a movie's page)", async () => {
+  await seededKino([titleRec("79", "Peli", { kind: "movie", genres: ["accion", "ciencia-ficcion"] })]);
+  assert.deepEqual((await mod.details("s:79")).genres, ["Acción", "Ciencia ficción"]);
+});
