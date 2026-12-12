@@ -1,7 +1,7 @@
 {
   "id": "kawaii",
   "name": "Kawaii Animes",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "apiVersion": 37,
   "entry": "plugin.js",
   "icon": "icon.png",
@@ -11,7 +11,7 @@
   "categories": [
     "series"
   ],
-  "color": "#FF5C9E",
+  "color": "#FF1F43",
   "capabilities": [
     "home",
     "browse",
@@ -90,6 +90,6 @@
   },
   "signature": {
     "authorKey": "6693946bd5c56196960959c4b9665fad5094374bcb85ddb282f8bf762c835263",
-    "value": "32e71d9a9a5496e8c61637ad1e34598a551baad9a0e7afe70b47c3b169224d4f843a94023b1fd26f37d954217ab01e42c22a045cac2936d63f4e1e222a5dfc02"
+    "value": "e1af59aacb0faef0d07a62b725d42ff955df6161e4025a00b3779099802ea7d1b4acce1cb162f3bac115dcffcc16dd5afabee3dafc13848cdd9e717bcdeb1b03"
   }
 }

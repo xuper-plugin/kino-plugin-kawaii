@@ -88,7 +88,7 @@ var K2 = {
   importHead: "kawaii:importHead",
   parts: "kawaii:parts"
 };
-var CHECK_EVERY_MS = 12 * 60 * 60 * 1e3;
+var CHECK_EVERY_MS = 4 * 60 * 60 * 1e3;
 var INDEX_V2_URL = "https://github.com/xuper-plugin/kino-plugin-kawaii/releases/download/catalog/index-v2.json";
 var INDEX_V1_URL = INDEX_V2_URL.replace("index-v2.json", "index.json");
 var INDEX_TTL_MS = 3 * 60 * 60 * 1e3;

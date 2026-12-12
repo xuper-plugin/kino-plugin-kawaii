@@ -22,7 +22,7 @@ const animeIdOf = (ref) => String(ref).split(":")[1] ?? "";
 /** Kino's Home: the rows of the screen's data (home file, else catalog), without the sections' own. */
 export async function home() {
   if (!isSupporter()) return [];
-  // Kino's own Home also looks for a new catalog (at most every 12 h): a person who never opens the screen keeps up too
+  // Kino's own Home also looks for a new catalog (at most every 4 h): a person who never opens the screen keeps up too
   try { await checkForUpdate(); } catch { /* the next look tries again */ }
   let d = readHome();
   if ((!d || homeStale()) && (readHomeFile() || status().usable)) d = await loadHome();
@@ -353,7 +353,7 @@ export async function screenEvent(ev) {
   const state = (ev && ev.state) || {};
   try {
     if (isHomeTick(name)) {
-      // the reload is also when a usable catalog looks for a new one (at most every 12 h); its import runs behind the screen
+      // the reload is also when a usable catalog looks for a new one (at most every 4 h); its import runs behind the screen
       try { await checkForUpdate(); } catch { /* the next reload tries again */ }
       try { await loadHome(); return { state: { homeLoad: false, homeFailed: false, ...importFlags() } }; } catch (e) {
         try { kino.log("home failed: " + ((e && (e.code || e.message)) || e)); } catch { /* no log */ }

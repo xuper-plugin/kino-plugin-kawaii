@@ -35,7 +35,7 @@ const K = {
   importHead: "kawaii:importHead",
   parts:      "kawaii:parts",
 };
-const CHECK_EVERY_MS = 12 * 60 * 60 * 1000; // a usable catalog looks for a new one at most this often
+const CHECK_EVERY_MS = 4 * 60 * 60 * 1000; // a usable catalog looks for a new one at most this often (the generator publishes every 3 h)
 
 const INDEX_V2_URL = "https://github.com/xuper-plugin/kino-plugin-kawaii/releases/download/catalog/index-v2.json";
 const INDEX_V1_URL = INDEX_V2_URL.replace("index-v2.json", "index.json");
@@ -332,7 +332,7 @@ export function status() {
 // ── Keeping up with the generator ────────────────────────────────────────────
 
 /**
- * At most every 12 h (and only once a catalog is in): reads the index, takes a new home file, and when the index's head moved
+ * At most every 4 h (and only once a catalog is in): reads the index, takes a new home file, and when the index's head moved
  * starts importing the new catalog over the one on show (step() does it; the old one stays usable). True when it started one.
  * A failed read does not count as a look: the next call tries again.
  */

@@ -70,3 +70,16 @@ test("no catalog yet: checkForUpdate does not start anything (the first import d
   assert.equal(await checkForUpdate({ now: Date.now() }), false);
   assert.equal(status().updating, undefined);
 });
+
+test("the plugin looks for a new catalog every 4 h (the generator publishes every 3 h)", async () => {
+  const env = kinoWith();
+  publish(env, 7, ["1"], "lat");
+  await importAll();
+  publish(env, 8, ["1", "2"], "lat");
+  const t0 = Date.now();
+  assert.equal(await checkForUpdate({ now: t0 }), true); // a look now: head 8
+  await importAll();
+  publish(env, 9, ["1", "2", "3"], "lat");
+  assert.equal(await checkForUpdate({ now: t0 + 3 * H }), false, "less than 4 h");
+  assert.equal(await checkForUpdate({ now: t0 + 5 * H }), true);
+});
