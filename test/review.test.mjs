@@ -105,16 +105,6 @@ test("minor 5: 'Ver ahora' on a Home movie before its part is in says the catalo
   await assert.rejects(() => P.resolve("s:31"), (e) => e.code === "unavailable" && /Preparando el catálogo/.test(e.userMessage || ""));
 });
 
-test("minor 6: Kino's own Home looks for a new catalog too (at most every 12 h)", async () => {
-  const env = kinoWith();
-  publish(env, 1, [["1"]]);
-  await importAll();
-  publish(env, 2, [["1", "2"]]);
-  env.kino.storage.set("kawaii:checkedAt", String(Date.now() - 13 * H));
-  await P.home();
-  assert.equal(status().updating, true);
-});
-
 test("minor 7: a home file kept by another sandbox is read again", async () => {
   const env = kinoWith();
   withHomeFile(env);

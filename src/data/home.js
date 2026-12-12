@@ -56,7 +56,8 @@ export function homeStale() {
 }
 
 /** Reads the rows (home file, else catalog), keeps them and returns them. */
-export async function loadHome() {
+/** `network: false` (Kino's own Home): only what is kept, no TMDB (the screen's next load asks for the logos). */
+export async function loadHome({ network = true } = {}) {
   const file = readHomeFile();
   let rows, src;
   if (file) {
@@ -91,7 +92,7 @@ export async function loadHome() {
   const logo = {};
   const lead = [...(rows.find((r) => r.id === "seen")?.items ?? []).slice(0, 5), ...(rows.find((r) => r.id === "home.1")?.items ?? []), ...fresh];
   // the first paint never waits for TMDB (only logos already known); the next load, a second later, asks for the rest
-  const firstPaint = !readHome();
+  const firstPaint = !readHome() || !network;
   const logoDeadline = firstPaint ? 0 : Date.now() + LOGO_BUDGET_MS;
   for (const c of [...new Map(lead.map((c) => [c.id, c])).values()].slice(0, LOGO_TITLES)) {
     if (!firstPaint && Date.now() > logoDeadline) break;

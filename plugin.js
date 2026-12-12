@@ -98,7 +98,9 @@ var INDEX_TIMEOUT_MS = 8e3;
 var POLL_INTERVAL_MS = 1500;
 var POLL_MAX_ATTEMPTS = 10;
 var PART_TIMEOUT_MS = 15e3;
-var STEP_BUDGET_MS = 12e3;
+var STEP_BUDGET_MS = 8e3;
+var WATCH_MS = 3e3;
+var START_MIN_MS = 2e3;
 var BATCH = 500;
 function parse(raw, fallback) {
   if (raw == null) return fallback;
@@ -206,10 +208,13 @@ async function ensureIndex(refreshDue) {
 function getCatalogKey() {
   return kino.secret("catalogKey");
 }
-async function pollJob(jobId) {
+async function pollJob(jobId, until) {
+  const deadline = Math.min(until, Date.now() + WATCH_MS);
   let st = await kino.catalog.importStatus(jobId);
   for (let i = 0; i < POLL_MAX_ATTEMPTS && st.state === "running"; i++) {
-    await kino.sleep(POLL_INTERVAL_MS);
+    const left = deadline - Date.now();
+    if (left <= 0) break;
+    await kino.sleep(Math.min(POLL_INTERVAL_MS, left));
     st = await kino.catalog.importStatus(jobId);
   }
   return st;
@@ -219,7 +224,7 @@ var open = (
   /** @type {{ part: number, items: any[] } | null} */
   null
 );
-async function importPartManually(p, part, catalogKey, t0) {
+async function importPartManually(p, part, catalogKey, deadline) {
   if (!open || open.part !== part) {
     const r = await kino.fetch(p.url, { timeoutMs: PART_TIMEOUT_MS });
     if (!r.ok) throw Object.assign(new Error("part HTTP " + r.status), { code: "download_failed" });
@@ -241,7 +246,7 @@ async function importPartManually(p, part, catalogKey, t0) {
     open = { part, items: Array.isArray(doc.upsert) ? doc.upsert : [] };
   }
   let at = Number(kino.storage.get(K2.partAt) ?? "0");
-  while (at < open.items.length && Date.now() - t0 < STEP_BUDGET_MS) {
+  while (at < open.items.length && Date.now() < deadline) {
     await kino.catalog.upsert(open.items.slice(at, at + BATCH));
     at += BATCH;
     kino.storage.set(K2.partAt, String(at));
@@ -275,6 +280,7 @@ function partDone(p, part, total, summary) {
 var importing = (part, total) => `Importando cat\xE1logo: parte ${Math.min(part + 1, total)} de ${total}\u2026`;
 async function step(opts = {}) {
   const t0 = Date.now();
+  const deadline = t0 + (Number(opts.budgetMs) || STEP_BUDGET_MS);
   const refreshDue = !!kino.storage.get(K2.refreshDue);
   const seq = Number(kino.storage.get(K2.seq) ?? "0");
   const reimport = !!kino.storage.get(K2.reimport);
@@ -303,7 +309,7 @@ async function step(opts = {}) {
     const p2 = parts[part];
     let frac;
     try {
-      frac = await importPartManually(p2, part, catalogKey, t0);
+      frac = await importPartManually(p2, part, catalogKey, deadline);
     } catch (e) {
       kino.storage.set(K2.indexStale, "1");
       throw e;
@@ -317,7 +323,7 @@ async function step(opts = {}) {
   }
   const inflight = parse(kino.storage.get(K2.job), null);
   if (inflight && inflight.part === part && inflight.job) {
-    const st2 = await pollJob(inflight.job);
+    const st2 = await pollJob(inflight.job, deadline);
     if (st2.state === "running") {
       return { done: false, progress: part / total, label: importing(part, total) };
     }
@@ -330,6 +336,7 @@ async function step(opts = {}) {
       return { done: false, progress: part / total, label: importing(part, total) };
     }
   }
+  if (deadline - Date.now() < START_MIN_MS) return { done: false, progress: part / total, label: importing(part, total) };
   const p = parts[part];
   const result = await kino.catalog.importFile({
     url: p.url,
@@ -338,7 +345,7 @@ async function step(opts = {}) {
     gzip: true
   });
   kino.storage.set(K2.job, JSON.stringify({ job: result.job, part, summary: p.summary ?? null }));
-  const st = await pollJob(result.job);
+  const st = await pollJob(result.job, deadline);
   if (st.state === "done" || st.state === "success") {
     if (partDone(p, part, total, p.summary ?? st.summary)) return finish(ix);
     part++;
@@ -693,7 +700,7 @@ function homeStale() {
   if (d.src === "file") return d.sha !== sha;
   return sha !== "" || d.v !== catalogV();
 }
-async function loadHome() {
+async function loadHome({ network = true } = {}) {
   const file = readHomeFile();
   let rows, src;
   if (file) {
@@ -727,7 +734,7 @@ async function loadHome() {
   }
   const logo = {};
   const lead = [...(rows.find((r) => r.id === "seen")?.items ?? []).slice(0, 5), ...rows.find((r) => r.id === "home.1")?.items ?? [], ...fresh];
-  const firstPaint = !readHome();
+  const firstPaint = !readHome() || !network;
   const logoDeadline = firstPaint ? 0 : Date.now() + LOGO_BUDGET_MS;
   for (const c of [...new Map(lead.map((c2) => [c2.id, c2])).values()].slice(0, LOGO_TITLES)) {
     if (!firstPaint && Date.now() > logoDeadline) break;
@@ -1572,12 +1579,8 @@ var PAGE = 20;
 var animeIdOf = (ref) => String(ref).split(":")[1] ?? "";
 async function home() {
   if (!isSupporter()) return [];
-  try {
-    await checkForUpdate();
-  } catch {
-  }
   let d = readHome();
-  if ((!d || homeStale()) && (readHomeFile() || status().usable)) d = await loadHome();
+  if ((!d || homeStale()) && (readHomeFile() || status().usable)) d = await loadHome({ network: false });
   if (!d) return [];
   return d.rows.filter((r) => !r.id.startsWith("sec.") && r.items.length).map((r) => ({ id: r.id, title: r.title, titleEn: r.titleEn, ...r.ref ? { ref: r.ref } : {}, items: r.items }));
 }
@@ -1933,6 +1936,7 @@ async function screenEvent(ev) {
     }
     switch (name) {
       case "syncTick": {
+        const tickStart = Date.now();
         if (!readHomeFile()) {
           const at = Number(kino.storage.get("kawaii:indexAt") || 0);
           try {
@@ -1943,7 +1947,7 @@ async function screenEvent(ev) {
         }
         let r;
         try {
-          r = await step({ catalogKey: getCatalogKey() });
+          r = await step({ catalogKey: getCatalogKey(), budgetMs: Math.max(2e3, 8e3 - (Date.now() - tickStart)) });
         } catch (e) {
           try {
             kino.log("syncTick step failed: " + (e && (e.code || e.message) || e));

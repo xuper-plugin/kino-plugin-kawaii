@@ -28,10 +28,9 @@ const animeIdOf = (ref) => String(ref).split(":")[1] ?? "";
 /** Kino's Home: the rows of the screen's data (home file, else catalog), without the sections' own. */
 export async function home() {
   if (!isSupporter()) return [];
-  // Kino's own Home also looks for a new catalog (at most every 4 h): a person who never opens the screen keeps up too
-  try { await checkForUpdate(); } catch { /* the next look tries again */ }
+  // Kino's own Home never waits on the network (GlitchTip: 44 s): the look for a new catalog and the TMDB logos are the screen's
   let d = readHome();
-  if ((!d || homeStale()) && (readHomeFile() || status().usable)) d = await loadHome();
+  if ((!d || homeStale()) && (readHomeFile() || status().usable)) d = await loadHome({ network: false });
   if (!d) return [];
   return d.rows.filter((r) => !r.id.startsWith("sec.") && r.items.length).map((r) => ({ id: r.id, title: r.title, titleEn: r.titleEn, ...(r.ref ? { ref: r.ref } : {}), items: r.items }));
 }
@@ -401,6 +400,7 @@ export async function screenEvent(ev) {
     }
     switch (name) {
       case "syncTick": {
+        const tickStart = Date.now();
         // The home file first: with it the Home draws at once, before any part of the catalog.
         if (!readHomeFile()) {
           const at = Number(kino.storage.get("kawaii:indexAt") || 0);
@@ -408,7 +408,8 @@ export async function screenEvent(ev) {
           if (await ensureHomeFile()) return { state: { homeLoad: true, ...importFlags() } };
         }
         let r;
-        try { r = await step({ catalogKey: getCatalogKey() }); }
+        // what the home file took comes off this tick's import budget: the whole tick stays well under Kino's 20 s
+        try { r = await step({ catalogKey: getCatalogKey(), budgetMs: Math.max(2000, 8000 - (Date.now() - tickStart)) }); }
         catch (e) {
           try { kino.log("syncTick step failed: " + ((e && (e.code || e.message)) || e)); } catch { /* no log */ }
           return { state: { syncing: false, syncFailed: true, ...importFlags() } };

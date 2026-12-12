@@ -46,7 +46,10 @@ const INDEX_TIMEOUT_MS = 8_000;
 const POLL_INTERVAL_MS = 1_500;
 const POLL_MAX_ATTEMPTS = 10;
 const PART_TIMEOUT_MS = 15_000;
-const STEP_BUDGET_MS = 12_000; // a step must end before Kino's 20 s screenEvent / setupRun deadline
+const STEP_BUDGET_MS = 8_000; // a step ends well before Kino's 20 s screenEvent / setupRun deadline (GlitchTip: 20 s timeouts on TVs)
+const WATCH_MS = 3_000; // how long a step watches Kino's own import: Kino downloads it by itself, and a long tick makes Kino
+                        // stretch the wait before the next one (to twice what it took), so short looks go faster
+const START_MIN_MS = 2_000; // less than this left in a step: the next part's import starts on the next tick
 const BATCH = 500;             // kino.catalog's most per upsert / remove
 
 function parse(raw, fallback) {
@@ -164,10 +167,13 @@ export function getCatalogKey() { return kino.secret("catalogKey"); }
 // ── Import step ───────────────────────────────────────────────────────────────
 
 /** Poll an in-flight importFile job. Returns the status object. */
-async function pollJob(jobId) {
+async function pollJob(jobId, until) {
+  const deadline = Math.min(until, Date.now() + WATCH_MS);
   let st = await kino.catalog.importStatus(jobId);
   for (let i = 0; i < POLL_MAX_ATTEMPTS && st.state === "running"; i++) {
-    await kino.sleep(POLL_INTERVAL_MS);
+    const left = deadline - Date.now();
+    if (left <= 0) break; // the next tick asks again: a step never holds Kino past its budget
+    await kino.sleep(Math.min(POLL_INTERVAL_MS, left));
     st = await kino.catalog.importStatus(jobId);
   }
   return st;
@@ -183,7 +189,7 @@ let open = /** @type {{ part: number, items: any[] } | null} */ (null);
  * Manual path (no importFile): download, verify, decrypt and inflate part `part` once, then upsert its items in
  * batches until the step's time budget ends. Resumes from :partAt (upserts are idempotent). True once fully written.
  */
-async function importPartManually(p, part, catalogKey, t0) {
+async function importPartManually(p, part, catalogKey, deadline) {
   if (!open || open.part !== part) {
     const r = await kino.fetch(p.url, { timeoutMs: PART_TIMEOUT_MS });
     if (!r.ok) throw Object.assign(new Error("part HTTP " + r.status), { code: "download_failed" });
@@ -200,7 +206,7 @@ async function importPartManually(p, part, catalogKey, t0) {
     open = { part, items: Array.isArray(doc.upsert) ? doc.upsert : [] };
   }
   let at = Number(kino.storage.get(K.partAt) ?? "0");
-  while (at < open.items.length && Date.now() - t0 < STEP_BUDGET_MS) {
+  while (at < open.items.length && Date.now() < deadline) {
     await kino.catalog.upsert(open.items.slice(at, at + BATCH));
     at += BATCH;
     kino.storage.set(K.partAt, String(at));
@@ -245,6 +251,7 @@ const importing = (part, total) => `Importando catálogo: parte ${Math.min(part 
  */
 export async function step(opts = {}) {
   const t0 = Date.now();
+  const deadline = t0 + (Number(opts.budgetMs) || STEP_BUDGET_MS);
   const refreshDue = !!kino.storage.get(K.refreshDue);
   const seq        = Number(kino.storage.get(K.seq) ?? "0");
 
@@ -278,7 +285,7 @@ export async function step(opts = {}) {
   if (!nativeImport()) {
     const p = parts[part];
     let frac;
-    try { frac = await importPartManually(p, part, catalogKey, t0); } catch (e) {
+    try { frac = await importPartManually(p, part, catalogKey, deadline); } catch (e) {
       kino.storage.set(K.indexStale, "1"); // read the index again before the next try: the part may have been republished
       throw e;
     }
@@ -293,7 +300,7 @@ export async function step(opts = {}) {
   // Check for in-flight job from previous step call
   const inflight = parse(kino.storage.get(K.job), null);
   if (inflight && inflight.part === part && inflight.job) {
-    const st = await pollJob(inflight.job);
+    const st = await pollJob(inflight.job, deadline);
     if (st.state === "running") {
       return { done: false, progress: part / total, label: importing(part, total) };
     }
@@ -308,6 +315,8 @@ export async function step(opts = {}) {
     }
   }
 
+  // too little left in this step to start (and watch) the next part: the next tick does it
+  if (deadline - Date.now() < START_MIN_MS) return { done: false, progress: part / total, label: importing(part, total) };
   const p = parts[part];
   const result = await kino.catalog.importFile({
     url: p.url, sha256: p.sha256,
@@ -319,7 +328,7 @@ export async function step(opts = {}) {
   kino.storage.set(K.job, JSON.stringify({ job: result.job, part, summary: p.summary ?? null }));
 
   // Try to poll once immediately (may already be done)
-  const st = await pollJob(result.job);
+  const st = await pollJob(result.job, deadline);
   if (st.state === "done" || st.state === "success") {
     if (partDone(p, part, total, p.summary ?? st.summary)) return finish(ix);
     part++;
