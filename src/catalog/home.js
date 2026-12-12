@@ -2,7 +2,7 @@
 // the catalog so the screen draws at once. Sealed like the parts (gzip → AES-256-GCM with the catalog key). Kept in storage.
 import { readIndex, getCatalogKey } from "./sync.js";
 
-const K = { file: "kawaii:homeFile", sha: "kawaii:homeSha" };
+const K = { file: "kawaii:homeFile", sha: "kawaii:homeSha", bad: "kawaii:homeBadSha" };
 const TIMEOUT_MS = 4000;
 
 let memo = /** @type {any} */ (null);
@@ -41,12 +41,15 @@ export function homeCard(id) {
  * True when a new one was kept. Any failure keeps what was there and answers false.
  */
 export async function ensureHomeFile({ timeoutMs = TIMEOUT_MS } = {}) {
+  let bad = "";
   try {
     const h = readIndex()?.home;
     if (!h || !str(h.url) || !str(h.sha256) || !str(h.iv)) return false;
     if (h.sha256 === kino.storage.get(K.sha) && readHomeFile()) return false;
+    if (h.sha256 === kino.storage.get(K.bad)) return false; // this one failed already: wait for the index to name another
     const r = await kino.fetch(h.url, { timeoutMs });
     if (!r.ok) throw new Error("HTTP " + r.status);
+    bad = h.sha256; // from here a failure is the file's, not the network's
     const body = r.base64();
     if (kino.crypto.hash("sha256", body, { inputEncoding: "base64" }) !== h.sha256) throw new Error("bad hash");
     const gz = kino.crypto.decrypt("aes-256-gcm", { key: getCatalogKey(), keyEncoding: "hex", iv: h.iv, ivEncoding: "hex", data: body, outputEncoding: "base64" });
@@ -57,6 +60,7 @@ export async function ensureHomeFile({ timeoutMs = TIMEOUT_MS } = {}) {
     memo = doc;
     return true;
   } catch (e) {
+    try { if (bad) kino.storage.set(K.bad, bad); } catch { /* storage refused */ }
     try { kino.log("home file: " + ((e && (e.code || e.message)) || e)); } catch { /* no log */ }
     return false;
   }

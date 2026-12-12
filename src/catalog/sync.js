@@ -32,6 +32,7 @@ const K = {
   reimport:   "kawaii:reimport",
   prevIds:    "kawaii:prevIds",
   seenIds:    "kawaii:seenIds",
+  importHead: "kawaii:importHead",
 };
 const CHECK_EVERY_MS = 12 * 60 * 60 * 1000; // a usable catalog looks for a new one at most this often
 
@@ -124,7 +125,9 @@ export async function fetchIndexNow() {
 async function ensureIndex(refreshDue) {
   const cached  = kino.storage.get(K.index);
   const cachedAt = Number(kino.storage.get(K.indexAt) ?? 0);
-  const fresh = cached && !refreshDue && (Date.now() - cachedAt < INDEX_TTL_MS);
+  // an import in flight keeps the index it started with: its parts are numbered by it
+  const inFlight = Number(kino.storage.get(K.importPart) ?? "0") > 0 || !!kino.storage.get(K.reimport);
+  const fresh = cached && !refreshDue && (inFlight || Date.now() - cachedAt < INDEX_TTL_MS);
   if (fresh) return parse(cached, null);
   const ix = await fetchIndexNow();
   kino.storage.remove(K.refreshDue);
@@ -193,6 +196,7 @@ async function finish(ix) {
   kino.storage.remove(K.refreshDue);
   kino.storage.remove(K.job);
   kino.storage.remove(K.partAt);
+  kino.storage.remove(K.importHead);
   return { done: true, progress: 1, label: "Catálogo al día" };
 }
 
@@ -232,6 +236,20 @@ export async function step(opts = {}) {
   const parts      = ix.base.parts;
   const total      = parts.length;
   let   part       = Number(kino.storage.get(K.importPart) ?? "0");
+
+  // The index changed under an import (read again elsewhere): its parts are another catalog's, so the import starts over.
+  const head = String(ix.head ?? ix.base.seq);
+  const startedOn = kino.storage.get(K.importHead);
+  if (!startedOn) kino.storage.set(K.importHead, head);
+  else if (startedOn !== head) {
+    kino.storage.set(K.importHead, head);
+    kino.storage.set(K.importPart, "0");
+    kino.storage.remove(K.job);
+    kino.storage.remove(K.partAt);
+    if (kino.storage.get(K.reimport)) kino.storage.set(K.seenIds, "[]");
+    open = null;
+    part = 0;
+  }
 
   if (part >= total) return finish(ix);
 
@@ -329,15 +347,29 @@ export async function checkForUpdate({ now = Date.now() } = {}) {
   kino.storage.set(K.checkedAt, String(now));
   await ensureHomeFile();
   if (String(ix.head ?? ix.base.seq) === String(seq)) return false;
+  startReimport();
+  return true;
+}
+
+/** Reload (the screen's button): reads the index and imports the catalog again behind the screen, even when the head is the same. */
+export async function updateNow() {
+  await fetchIndexNow();
+  kino.storage.set(K.checkedAt, String(Date.now()));
+  await ensureHomeFile();
+  if (!kino.storage.get(K.reimport)) startReimport();
+}
+
+/** Starts importing the current index over the catalog on show (step() does it; the catalog stays usable). */
+function startReimport() {
   const prev = [...new Set([...Object.keys(getFacets()), ...getRecentS()])];
   kino.storage.set(K.prevIds, JSON.stringify(prev));
   kino.storage.set(K.seenIds, "[]");
   kino.storage.set(K.importPart, "0");
   kino.storage.remove(K.job);
   kino.storage.remove(K.partAt);
+  kino.storage.remove(K.importHead);
   open = null;
   kino.storage.set(K.reimport, "1");
-  return true;
 }
 
 /** The records of these titles: t:<id>, its key pages and its episodes' servers. */

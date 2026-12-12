@@ -1,6 +1,6 @@
 // Entry de Kawaii: catálogo offline (kino.catalog) + servidores embed resueltos por el resolutor de xuper. La pantalla propia es
 // la de MegaVideo (src/ui/*), alimentada por el archivo home del generador (src/catalog/home.js) antes de que llegue el catálogo.
-import { step, status, getCatalogKey, markRefreshDue, readIndex, fetchIndexNow, getFacets, checkForUpdate } from "./catalog/sync.js";
+import { step, status, getCatalogKey, markRefreshDue, readIndex, fetchIndexNow, getFacets, checkForUpdate, updateNow } from "./catalog/sync.js";
 import { ensureHomeFile, readHomeFile, homeCard } from "./catalog/home.js";
 import { readHome, loadHome, homeStale } from "./data/home.js";
 import { img, isTitleRec, card, cards, homeFileCard, browseIds } from "./data/rows.js";
@@ -345,9 +345,19 @@ export async function screenEvent(ev) {
         }
         return { state: { syncing: !r.done, syncFailed: false, progress: r.progress, label: r.label, ...importFlags(r.progress), ...(homeStale() ? { homeLoad: true } : {}) } };
       }
-      case "refreshCatalog":
+      case "refreshCatalog": {
+        // a catalog on hand is imported again behind the screen (it stays usable); with none, the import starts over
+        const st = status();
+        if (st.ready) {
+          try { await updateNow(); } catch {
+            return { toast: { text: "No se pudo actualizar el catálogo. Revisa tu conexión.", textEn: "Could not update the catalog. Check your connection.", role: "error" } };
+          }
+          return { state: { ...importFlags() }, toast: { text: "Actualizando catálogo…", textEn: "Updating the catalog…", role: "info" } };
+        }
+        if (st.updating) return { toast: { text: "El catálogo ya se está actualizando.", textEn: "The catalog is already being updated.", role: "info" } };
         try { markRefreshDue(); } catch { /* storage refused */ }
         return { state: { syncing: true }, toast: { text: "Recargando el catálogo…", textEn: "Reloading the catalog…", role: "info" } };
+      }
       case "searchWait": {
         const pct = Math.min(99, Math.round((status().progress || 0) * 100));
         return { toast: { text: `Espera a que termine de importarse el catálogo (${pct} %). La búsqueda se activa al terminar.`, textEn: `Wait for the catalog to finish importing (${pct} %). Search turns on when it finishes.`, role: "info" } };
@@ -396,7 +406,8 @@ export async function screenEvent(ev) {
 /** Cheap status check: ready once catalog has at least one import completed. */
 export async function setupStatus() {
   const st = status();
-  if (st.ready) return { ready: true, label: "Catálogo al día" };
+  // a catalog being updated behind the screen is still a catalog: Kino must not call the plugin unconfigured meanwhile
+  if (st.ready || st.updating) return { ready: true, label: st.ready ? "Catálogo al día" : st.label };
   const label = st.label || (st.importing ? "Importando catálogo…" : "Sin catálogo");
   const out = { ready: false, label };
   if (st.importing && st.progress != null) out.progress = st.progress;

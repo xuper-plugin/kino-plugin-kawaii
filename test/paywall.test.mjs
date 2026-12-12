@@ -15,7 +15,7 @@ test("first visit: the welcome (support or enter), nothing else answers until In
   kinoWith();
   const tree = await P.screen({ device: "phone", state: {} });
   assert.ok(find(tree, "pwEnter") && find(tree, "pwKofi") && find(tree, "pwCafecito"));
-  assert.match(find(tree, "pwTitle").text, /Kawaii/);
+  for (const k of ["pwMark", "pwTitle", "pwBody"]) assert.equal(find(tree, k), undefined, k + ": the owner asked it out");
   assert.deepEqual(await P.home(), []);
   assert.deepEqual(await P.search({ q: "naruto" }), []);
   await assert.rejects(() => P.resolve("s:1:s1e1"), (e) => e.code === "permission_denied");

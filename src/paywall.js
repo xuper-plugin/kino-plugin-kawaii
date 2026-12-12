@@ -12,16 +12,12 @@ export const enter = () => kino.storage.set("supporter", JSON.stringify({ at: Da
 
 const T = {
   es: {
-    title: "Kawaii Animes es especial",
-    body: "A diferencia de otros plugins, Kawaii Animes funciona con un servidor propio que busca, revisa y mantiene al día miles de animes y sus capítulos para que siempre encuentres un servidor que cargue. Ese servidor cuesta dinero cada mes.",
     pitch: "Apoyar es voluntario: si Kawaii te sirve, con lo que quieras, desde 1 dólar, nos ayudas a mantenerlo vivo para ti y para todos.",
     support: "¿Quieres apoyar?",
     kofi: "☕ Apoyar en Ko-fi", cafecito: "☕ Apoyar en Cafecito", scan: "O escanea el código con tu celular:",
     enter: "Ingresar", enterHint: "Puedes entrar ahora, apoyes o no.",
   },
   en: {
-    title: "Kawaii Animes is special",
-    body: "Unlike other plugins, Kawaii Animes runs on its own server that searches, checks and keeps thousands of anime and their episodes up to date so you can always find a server that loads. That server costs money every month.",
     pitch: "Support is voluntary: if Kawaii is useful to you, any amount from 1 dollar helps keep it alive for you and everyone.",
     support: "Want to support?",
     kofi: "☕ Support on Ko-fi", cafecito: "☕ Support on Cafecito", scan: "Or scan the code with your phone:",
@@ -48,9 +44,6 @@ export function paywallView(ctx) {
         { type: "Text", key: "pwUrl2", style: "caption", color: "muted", text: "Cafecito" }] }] },
   ];
   const children = [
-    { type: "Text", key: "pwMark", style: "h3", bold: true, color: "primary", textAlign: "center", text: "KAWAII", textEn: "KAWAII" },
-    { type: "Text", key: "pwTitle", style: "h2", bold: true, textAlign: "center", text: T.es.title, textEn: T.en.title },
-    { type: "Text", key: "pwBody", style: "p", textAlign: "center", text: T.es.body, textEn: T.en.body },
     { type: "Card", key: "pwSupportCard", variant: "outlined", children: [{ type: "Column", key: "pwSupportIn", padding: 16, gap: 12, crossAxisAlignment: "center", children: [
       { type: "Text", key: "pwSupport", style: "h4", bold: true, textAlign: "center", text: T.es.support, textEn: T.en.support },
       { type: "Text", key: "pwPitch", style: "p", textAlign: "center", text: T.es.pitch, textEn: T.en.pitch },
