@@ -6,6 +6,7 @@ const K = { file: "kawaii:homeFile", sha: "kawaii:homeSha", bad: "kawaii:homeBad
 const TIMEOUT_MS = 4000;
 
 let memo = /** @type {any} */ (null);
+let memoSha = ""; // the sha the memo was read at: another sandbox may have kept a newer file
 const str = (v) => typeof v === "string" && v.length > 0;
 
 /** The home file checked: rows with an id, a title and cards (each with an id, a title and a poster); null when none is left. */
@@ -20,8 +21,11 @@ export function validHomeFile(doc) {
 
 /** The kept home file, or null. Synchronous. */
 export function readHomeFile() {
-  if (memo) return memo;
+  let sha = "";
+  try { sha = String(kino.storage.get(K.sha) || ""); } catch { /* no storage */ }
+  if (memo && memoSha === sha) return memo;
   try { memo = validHomeFile(JSON.parse(kino.storage.get(K.file) || "null")); } catch { memo = null; }
+  memoSha = sha;
   return memo;
 }
 
@@ -58,6 +62,7 @@ export async function ensureHomeFile({ timeoutMs = TIMEOUT_MS } = {}) {
     kino.storage.set(K.file, JSON.stringify(doc));
     kino.storage.set(K.sha, h.sha256);
     memo = doc;
+    memoSha = h.sha256;
     return true;
   } catch (e) {
     try { if (bad) kino.storage.set(K.bad, bad); } catch { /* storage refused */ }
@@ -67,4 +72,4 @@ export async function ensureHomeFile({ timeoutMs = TIMEOUT_MS } = {}) {
 }
 
 /** Forgets the copy in memory (tests). */
-export function resetHomeFile() { memo = null; }
+export function resetHomeFile() { memo = null; memoSha = ""; }

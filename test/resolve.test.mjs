@@ -72,3 +72,16 @@ test("resolve: ningún servidor responde → unavailable", async () => {
   await kinoWith(SERVERS, () => ({ streams: [] }));
   await assert.rejects(() => mod.resolve("s:1234:s1e5"), (e) => e.code === "unavailable");
 });
+
+test("Delta (its host hangs the resolver) is tried last: Epsilon, then Gamma, within the same language", async () => {
+  const servers = [
+    { server: "Delta", lang: "lat", url: "https://byseraguci.com/e/1" },
+    { server: "Epsilon", lang: "lat", url: "https://lplaygo.com/e/1" },
+    { server: "Gamma", lang: "lat", url: "https://juliaeachsomeone.com/e/1" },
+  ];
+  const calls = await kinoWith(servers, (url) => { if (url.includes("byseraguci")) throw Object.assign(new Error("hung"), { code: "timeout" }); return { streams: [{ url: "https://cdn/ok.m3u8" }] }; });
+  const st = await mod.resolve("s:1234:s1e5");
+  assert.equal(calls[0], "https://lplaygo.com/e/1");
+  assert.equal(st.url, "https://cdn/ok.m3u8");
+  assert.deepEqual(st.alternatives.map((a) => a.label), ["Gamma · Latino", "Delta · Latino"]);
+});

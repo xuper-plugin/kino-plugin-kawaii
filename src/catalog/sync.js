@@ -33,6 +33,7 @@ const K = {
   prevIds:    "kawaii:prevIds",
   seenIds:    "kawaii:seenIds",
   importHead: "kawaii:importHead",
+  parts:      "kawaii:parts",
 };
 const CHECK_EVERY_MS = 12 * 60 * 60 * 1000; // a usable catalog looks for a new one at most this often
 
@@ -119,6 +120,7 @@ export async function fetchIndexNow() {
   const ix = await fetchIndex();
   kino.storage.set(K.index, JSON.stringify(ix));
   kino.storage.set(K.indexAt, String(Date.now()));
+  kino.storage.set(K.parts, String(ix.base.parts.length)); // status() reads the count without parsing the whole index
   return ix;
 }
 
@@ -310,8 +312,7 @@ export function status() {
   const seq        = Number(kino.storage.get(K.seq) ?? "0");
   const refreshDue = !!kino.storage.get(K.refreshDue);
   const part       = Number(kino.storage.get(K.importPart) ?? "0");
-  const ix         = parse(kino.storage.get(K.index), null);
-  const total      = ix?.base?.parts?.length ?? 0;
+  const total      = Number(kino.storage.get(K.parts) ?? 0) || (parse(kino.storage.get(K.index), null)?.base?.parts?.length ?? 0);
 
   const done   = seq > 0 && !refreshDue;
   const usable = done || part > 0;   // at least part 0 imported

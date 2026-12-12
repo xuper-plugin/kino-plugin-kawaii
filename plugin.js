@@ -7,6 +7,7 @@ var memo = (
   /** @type {any} */
   null
 );
+var memoSha = "";
 var str = (v) => typeof v === "string" && v.length > 0;
 function validHomeFile(doc) {
   if (!doc || typeof doc !== "object" || doc.v !== 1 || !Array.isArray(doc.rows)) return null;
@@ -14,12 +15,18 @@ function validHomeFile(doc) {
   return rows.length ? { v: 1, at: Number(doc.at) || 0, rows } : null;
 }
 function readHomeFile() {
-  if (memo) return memo;
+  let sha = "";
+  try {
+    sha = String(kino.storage.get(K.sha) || "");
+  } catch {
+  }
+  if (memo && memoSha === sha) return memo;
   try {
     memo = validHomeFile(JSON.parse(kino.storage.get(K.file) || "null"));
   } catch {
     memo = null;
   }
+  memoSha = sha;
   return memo;
 }
 var homeFileSha = () => readHomeFile() ? String(kino.storage.get(K.sha) || "") : "";
@@ -47,6 +54,7 @@ async function ensureHomeFile({ timeoutMs = TIMEOUT_MS } = {}) {
     kino.storage.set(K.file, JSON.stringify(doc));
     kino.storage.set(K.sha, h.sha256);
     memo = doc;
+    memoSha = h.sha256;
     return true;
   } catch (e) {
     try {
@@ -77,7 +85,8 @@ var K2 = {
   reimport: "kawaii:reimport",
   prevIds: "kawaii:prevIds",
   seenIds: "kawaii:seenIds",
-  importHead: "kawaii:importHead"
+  importHead: "kawaii:importHead",
+  parts: "kawaii:parts"
 };
 var CHECK_EVERY_MS = 12 * 60 * 60 * 1e3;
 var INDEX_V2_URL = "https://github.com/xuper-plugin/kino-plugin-kawaii/releases/download/catalog/index-v2.json";
@@ -162,6 +171,7 @@ async function fetchIndexNow() {
   const ix = await fetchIndex();
   kino.storage.set(K2.index, JSON.stringify(ix));
   kino.storage.set(K2.indexAt, String(Date.now()));
+  kino.storage.set(K2.parts, String(ix.base.parts.length));
   return ix;
 }
 async function ensureIndex(refreshDue) {
@@ -312,8 +322,7 @@ function status() {
   const seq = Number(kino.storage.get(K2.seq) ?? "0");
   const refreshDue = !!kino.storage.get(K2.refreshDue);
   const part = Number(kino.storage.get(K2.importPart) ?? "0");
-  const ix = parse(kino.storage.get(K2.index), null);
-  const total = ix?.base?.parts?.length ?? 0;
+  const total = Number(kino.storage.get(K2.parts) ?? 0) || (parse(kino.storage.get(K2.index), null)?.base?.parts?.length ?? 0);
   const done = seq > 0 && !refreshDue;
   const usable = done || part > 0;
   if (done && kino.storage.get(K2.reimport)) {
@@ -1385,6 +1394,10 @@ var PAGE = 20;
 var animeIdOf = (ref) => String(ref).split(":")[1] ?? "";
 async function home() {
   if (!isSupporter()) return [];
+  try {
+    await checkForUpdate();
+  } catch {
+  }
   let d = readHome();
   if ((!d || homeStale()) && (readHomeFile() || status().usable)) d = await loadHome();
   if (!d) return [];
@@ -1408,6 +1421,11 @@ async function browse(ref, cursor) {
     return { items: items2, next: offset + PAGE < ids2.length ? String(offset + PAGE) : void 0 };
   }
   const ids = browseIds(ref) ?? [];
+  if (!ids.length) {
+    const g = /^browse:genre:(.+)$/.exec(ref);
+    const row = g ? fileRow("genre." + g[1]) : ref === "browse:recent" ? fileRow("new") : null;
+    if (row) return page(row);
+  }
   const items = await cards(ids.slice(offset, offset + PAGE));
   return { items, next: offset + PAGE < ids.length ? String(offset + PAGE) : void 0 };
 }
@@ -1463,12 +1481,14 @@ function parseRef(ref) {
   if (/^\d+$/.test(third ?? "") && /^\d+$/.test(fourth ?? "")) return { animeId, epRef: `s${third}e${fourth}`, alt: 0 };
   return { animeId, epRef: null, alt: 0 };
 }
+var SERVER_ORDER = { Epsilon: 0, Gamma: 1, Delta: 9 };
+var serverRank = (s) => SERVER_ORDER[s.server] ?? 5;
 async function serversOf(animeId, epRef) {
   const [rec] = await kino.catalog.get([`e:${animeId}:${epRef}`]);
   const d = rec?.data;
   const list = Array.isArray(d) ? d : Array.isArray(d?.items) ? d.items : [];
   const rank = (s) => s.lang === "es" ? 0 : s.lang === "lat" ? 1 : s.lang === "sub" ? 2 : 3;
-  return list.filter((s) => s && typeof s.url === "string").sort((a, b) => rank(a) - rank(b));
+  return list.filter((s) => s && typeof s.url === "string").sort((a, b) => rank(a) - rank(b) || serverRank(a) - serverRank(b));
 }
 var LANGS = { es: "Espa\xF1ol", lat: "Latino", sub: "Subtitulado" };
 var labelOf = (s) => [s.server || "Servidor", LANGS[s.lang]].filter(Boolean).join(" \xB7 ").slice(0, 48);
@@ -1503,7 +1523,12 @@ async function resolve(ref) {
 async function resolveStream(ref) {
   const parsed = parseRef(ref);
   const { animeId, alt } = parsed;
-  const epRef = parsed.epRef ?? (await episodeKeys(animeId) ?? [])[0];
+  let epRef = parsed.epRef;
+  if (!epRef) {
+    const keys = await episodeKeys(animeId);
+    if (!keys && homeCard(animeId)) throw kino.error("unavailable", "catalog not yet imported", { userMessage: "Preparando el cat\xE1logo, intenta en unos segundos." });
+    epRef = (keys ?? [])[0];
+  }
   if (!epRef) throw kino.error("not_found", "not an episode ref");
   const servers = await serversOf(animeId, epRef);
   if (!servers.length) throw kino.error("not_found", `no servers for ${epRef}`);
@@ -1765,20 +1790,27 @@ async function screenEvent(ev) {
 }
 async function setupStatus() {
   const st = status();
-  if (st.ready || st.updating) return { ready: true, label: st.ready ? "Cat\xE1logo al d\xEDa" : st.label };
+  if (st.usable || readHomeFile()) return { ready: true, label: st.ready ? "Cat\xE1logo al d\xEDa" : st.label };
   const label = st.label || (st.importing ? "Importando cat\xE1logo\u2026" : "Sin cat\xE1logo");
   const out = { ready: false, label };
   if (st.importing && st.progress != null) out.progress = st.progress;
   return out;
 }
 async function setupRun() {
+  if (!status().usable && !readHomeFile()) {
+    try {
+      if (!readIndex()?.home) await fetchIndexNow();
+    } catch {
+    }
+    if (await ensureHomeFile()) return { done: true, progress: 1 };
+  }
   let r;
   try {
     r = await step();
   } catch (e) {
     throw kino.error("unavailable", "catalog step failed: " + (e && (e.code || e.message) || e));
   }
-  return r.done ? { done: true, progress: 1 } : { done: false, progress: r.progress, label: r.label };
+  return r.done || status().usable ? { done: true, progress: 1 } : { done: false, progress: r.progress, label: r.label };
 }
 async function section() {
   const rows = await home();

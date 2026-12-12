@@ -74,3 +74,71 @@ test("4: a home file that fails is not downloaded again until the index names an
   withHomeFile(env, undefined, "https://github.com/x/home-new.enc");
   assert.equal(await ensureHomeFile(), true, "a new file is tried");
 });
+
+test("setup is ready as soon as there is something to show (part 0, or the home file), as MegaVideo's", async () => {
+  const env = kinoWith();
+  assert.equal((await P.setupStatus()).ready, false);
+  withHomeFile(env);
+  await ensureHomeFile();
+  assert.equal((await P.setupStatus()).ready, true, "the home file alone: Kino must not block the plugin");
+  resetHomeFile();
+  const env2 = kinoWith();
+  env2.kino.storage.set("kawaii:importPart", "1");
+  env2.kino.storage.set("kawaii:index", JSON.stringify({ schema: 2, head: 1, base: { seq: 1, parts: [{}, {}] } }));
+  assert.equal((await P.setupStatus()).ready, true, "part 0 in: usable");
+});
+
+test("setupRun brings the home file first and is done with it", async () => {
+  const env = kinoWith();
+  const s = seal(homeDocLite());
+  env.files["https://github.com/x/home.enc"] = { body: s.body };
+  env.files[INDEX_URL] = { json: JSON.stringify({ schema: 2, head: 1, base: { seq: 1, parts: [{ url: "https://github.com/x/p", sha256: "x", iv: "00" }] }, home: { url: "https://github.com/x/home.enc", sha256: s.sha256, iv: s.iv } }) };
+  assert.deepEqual(await P.setupRun(), { done: true, progress: 1 });
+  assert.equal((await P.setupStatus()).ready, true);
+});
+const homeDocLite = () => ({ v: 1, at: 1, rows: [{ id: "trend", title: "Top", items: [{ id: "1", title: "T1", poster: "/p.jpg" }] }] });
+
+test("minor 5: 'Ver ahora' on a Home movie before its part is in says the catalog is being prepared", async () => {
+  const env = kinoWith();
+  withHomeFile(env);
+  await ensureHomeFile();
+  await assert.rejects(() => P.resolve("s:31"), (e) => e.code === "unavailable" && /Preparando el catálogo/.test(e.userMessage || ""));
+});
+
+test("minor 6: Kino's own Home looks for a new catalog too (at most every 12 h)", async () => {
+  const env = kinoWith();
+  publish(env, 1, [["1"]]);
+  await importAll();
+  publish(env, 2, [["1", "2"]]);
+  env.kino.storage.set("kawaii:checkedAt", String(Date.now() - 13 * H));
+  await P.home();
+  assert.equal(status().updating, true);
+});
+
+test("minor 7: a home file kept by another sandbox is read again", async () => {
+  const env = kinoWith();
+  withHomeFile(env);
+  await ensureHomeFile();
+  const { readHomeFile } = await import("../src/catalog/home.js");
+  assert.equal(readHomeFile().rows[0].items[0].title, "T1");
+  const other = { v: 1, at: 2, rows: [{ id: "trend", title: "Top", items: [{ id: "9", title: "Nuevo", poster: "/n.jpg" }] }] };
+  env.kino.storage.set("kawaii:homeFile", JSON.stringify(other));
+  env.kino.storage.set("kawaii:homeSha", "another");
+  assert.equal(readHomeFile().rows[0].items[0].title, "Nuevo");
+});
+
+test("minor 8: status() reads the part count without the whole index", async () => {
+  const env = kinoWith();
+  publish(env, 1, [["1"], ["2"], ["3"], ["4"]]);
+  await step();
+  env.kino.storage.set("kawaii:index", "not json at all"); // were it parsed, the count would be lost
+  assert.equal(status().progress, 0.25);
+});
+
+test("minor 9: genre tiles, 'ver todo' and recientes work from the home file before the catalog", async () => {
+  const env = kinoWith();
+  withHomeFile(env);
+  await ensureHomeFile();
+  assert.ok((await P.browse("browse:genre:accion")).items.length > 0);
+  assert.ok((await P.browse("browse:recent")).items.length > 0);
+});

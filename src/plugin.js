@@ -22,6 +22,8 @@ const animeIdOf = (ref) => String(ref).split(":")[1] ?? "";
 /** Kino's Home: the rows of the screen's data (home file, else catalog), without the sections' own. */
 export async function home() {
   if (!isSupporter()) return [];
+  // Kino's own Home also looks for a new catalog (at most every 12 h): a person who never opens the screen keeps up too
+  try { await checkForUpdate(); } catch { /* the next look tries again */ }
   let d = readHome();
   if ((!d || homeStale()) && (readHomeFile() || status().usable)) d = await loadHome();
   if (!d) return [];
@@ -48,6 +50,12 @@ export async function browse(ref, cursor) {
     return { items, next: offset + PAGE < ids.length ? String(offset + PAGE) : undefined };
   }
   const ids = browseIds(ref) ?? [];
+  // before the catalog is in, a genre (or Recientes) lists the home file's row of it
+  if (!ids.length) {
+    const g = /^browse:genre:(.+)$/.exec(ref);
+    const row = g ? fileRow("genre." + g[1]) : ref === "browse:recent" ? fileRow("new") : null;
+    if (row) return page(row);
+  }
   const items = await cards(ids.slice(offset, offset + PAGE));
   return { items, next: offset + PAGE < ids.length ? String(offset + PAGE) : undefined };
 }
@@ -117,13 +125,18 @@ export function parseRef(ref) {
   return { animeId, epRef: null, alt: 0 };
 }
 
+// Within a language, the servers the resolver opens fastest first (seen on device, 2026-12-12): Epsilon (lplaygo) in ~2 s, Gamma
+// next; Delta's host (byseraguci) hangs the resolver past Kino's 10 s per call and keeps it busy, so the next call times out too.
+const SERVER_ORDER = { Epsilon: 0, Gamma: 1, Delta: 9 };
+const serverRank = (s) => SERVER_ORDER[s.server] ?? 5;
+
 /** The episode's servers, best language first (es > lat > sub > rest), stable within a language. */
 async function serversOf(animeId, epRef) {
   const [rec] = await kino.catalog.get([`e:${animeId}:${epRef}`]);
   const d = rec?.data;
   const list = Array.isArray(d) ? d : Array.isArray(d?.items) ? d.items : [];
   const rank = (s) => (s.lang === "es" ? 0 : s.lang === "lat" ? 1 : s.lang === "sub" ? 2 : 3);
-  return list.filter((s) => s && typeof s.url === "string").sort((a, b) => rank(a) - rank(b));
+  return list.filter((s) => s && typeof s.url === "string").sort((a, b) => rank(a) - rank(b) || serverRank(a) - serverRank(b));
 }
 
 const LANGS = { es: "Español", lat: "Latino", sub: "Subtitulado" };
@@ -162,8 +175,13 @@ export async function resolve(ref) {
 async function resolveStream(ref) {
   const parsed = parseRef(ref);
   const { animeId, alt } = parsed;
-  // A movie played by its own ref ("s:<id>"): its first episode.
-  const epRef = parsed.epRef ?? ((await episodeKeys(animeId)) ?? [])[0];
+  // A movie played by its own ref ("s:<id>"): its first episode; a Home title whose part is not in yet says so, kindly.
+  let epRef = parsed.epRef;
+  if (!epRef) {
+    const keys = await episodeKeys(animeId);
+    if (!keys && homeCard(animeId)) throw kino.error("unavailable", "catalog not yet imported", { userMessage: "Preparando el catálogo, intenta en unos segundos." });
+    epRef = (keys ?? [])[0];
+  }
   if (!epRef) throw kino.error("not_found", "not an episode ref");
   const servers = await serversOf(animeId, epRef);
   if (!servers.length) throw kino.error("not_found", `no servers for ${epRef}`);
@@ -406,8 +424,9 @@ export async function screenEvent(ev) {
 /** Cheap status check: ready once catalog has at least one import completed. */
 export async function setupStatus() {
   const st = status();
-  // a catalog being updated behind the screen is still a catalog: Kino must not call the plugin unconfigured meanwhile
-  if (st.ready || st.updating) return { ready: true, label: st.ready ? "Catálogo al día" : st.label };
+  // Kino holds every call to the plugin until this says ready (as MegaVideo's): ready once there is something to show, part 0 of
+  // the catalog or the home file; the rest comes in behind the screen (a catalog being updated is still a catalog)
+  if (st.usable || readHomeFile()) return { ready: true, label: st.ready ? "Catálogo al día" : st.label };
   const label = st.label || (st.importing ? "Importando catálogo…" : "Sin catálogo");
   const out = { ready: false, label };
   if (st.importing && st.progress != null) out.progress = st.progress;
@@ -416,12 +435,17 @@ export async function setupStatus() {
 
 /** One bounded step (under 20 s) of catalog ingestion. */
 export async function setupRun() {
+  // the home file first: with it the screen opens at once and the catalog imports behind its rows
+  if (!status().usable && !readHomeFile()) {
+    try { if (!readIndex()?.home) await fetchIndexNow(); } catch { /* step() reads it */ }
+    if (await ensureHomeFile()) return { done: true, progress: 1 };
+  }
   let r;
   try { r = await step(); }
   catch (e) {
     throw kino.error("unavailable", "catalog step failed: " + ((e && (e.code || e.message)) || e));
   }
-  return r.done ? { done: true, progress: 1 } : { done: false, progress: r.progress, label: r.label };
+  return r.done || status().usable ? { done: true, progress: 1 } : { done: false, progress: r.progress, label: r.label };
 }
 
 export async function section() {
