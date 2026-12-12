@@ -85,27 +85,32 @@ export async function details(ref) {
   };
 }
 
-/** The episode refs ("s1e5") of a title, in order; null when the catalog does not have the title. */
-async function episodeKeys(animeId) {
+/** The title's record data and its episode refs ("s1e5"); null when the catalog does not have the title. */
+async function titleEpisodes(animeId) {
   const [title] = await kino.catalog.get(["t:" + animeId]);
   if (!title) return null;
   const kp = title.data?.kp ?? 0;
   const pageRecs = kp ? await kino.catalog.get(Array.from({ length: kp }, (_, j) => `t:${animeId}:k${j}`)) : [];
-  return pageRecs.flatMap((r) => (r.data?.e ? r.data.e.split(",") : []));
+  return { data: title.data ?? {}, keys: pageRecs.flatMap((r) => (r.data?.e ? r.data.e.split(",") : [])) };
 }
+/** The episode refs ("s1e5") of a title, in order; null when the catalog does not have the title. */
+const episodeKeys = async (animeId) => (await titleEpisodes(animeId))?.keys ?? null;
 
 /** Kino reads the seasons from the episodes themselves, so no `seasons` list. */
 export async function episodes(ref) {
   const animeId = animeIdOf(ref);
-  const keys = await episodeKeys(animeId);
+  const t = await titleEpisodes(animeId);
+  const keys = t?.keys;
   if (!keys) {
     if (homeCard(animeId)) throw kino.error("unavailable", "catalog not yet imported", { userMessage: "Preparando el catálogo, intenta en unos segundos." });
     return { episodes: [] };
   }
+  // the source has no picture per episode: each one shows the anime's backdrop (else its poster)
+  const still = img(t.data.backdrop, "w780") || img(t.data.poster, "w500");
   const eps = keys
     .map((epRef) => {
       const m = /^s(\d+)e(\d+)$/.exec(epRef);
-      return m ? { season: +m[1], number: +m[2], ref: `s:${animeId}:${epRef}` } : null;
+      return m ? { season: +m[1], number: +m[2], ref: `s:${animeId}:${epRef}`, ...(still ? { still } : {}) } : null;
     })
     .filter(Boolean);
   eps.sort((a, b) => a.season - b.season || a.number - b.number);
@@ -145,14 +150,21 @@ const labelOf = (s) => [s.server || "Servidor", LANGS[s.lang]].filter(Boolean).j
 const RESOLVE_BUDGET_MS = 14_000; // resolve has 20 s; leave room for Kino's own checks
 
 /** The resolver plugin's first stream for an embed page as a KinoStream, or null (no stream, or no resolver). */
-async function viaResolver(embed) {
+const log = (m) => { try { kino.log(m); } catch { /* no log */ } };
+/** "Epsilon · lat https://lplaygo.com/e/xyz": a server as the logs name it. */
+const who = (s) => `${s.server || "?"} · ${s.lang || "?"} ${s.url}`;
+
+async function viaResolver(embed, s0 = { url: embed }) {
+  const t0 = Date.now();
   let res;
   try { res = await kino.plugins.call("resolver", "resolve", { url: embed }); } catch (e) {
+    log(`resolve: ${who(s0)} -> ${(e && (e.code || e.message)) || e} after ${Date.now() - t0} ms`);
     if (e && e.code === "provider_missing") throw e;
     return null;
   }
   const s = (Array.isArray(res?.streams) ? res.streams : []).find((x) => x && x.url);
-  if (!s) return null;
+  if (!s) { log(`resolve: ${who(s0)} -> no stream after ${Date.now() - t0} ms`); return null; }
+  log(`resolve: ${who(s0)} -> ok after ${Date.now() - t0} ms (${String(s.url).replace(/^https?:\/\/([^/]+).*/, "$1")})`);
   const headers = {};
   if (s.referer) headers.Referer = s.referer;
   for (const h of Array.isArray(s.headers) ? s.headers : []) if (h && h.name) headers[h.name] = String(h.value);
@@ -184,6 +196,7 @@ async function resolveStream(ref) {
   }
   if (!epRef) throw kino.error("not_found", "not an episode ref");
   const servers = await serversOf(animeId, epRef);
+  log(`resolve: ${animeId} ${epRef}${alt ? " alt" + alt : ""}: ${servers.length} servers [${servers.map((s) => `${s.server}·${s.lang}`).join(", ")}]`);
   if (!servers.length) throw kino.error("not_found", `no servers for ${epRef}`);
   const t0 = Date.now();
 
@@ -192,7 +205,7 @@ async function resolveStream(ref) {
     const s = servers[alt - 1];
     if (!s) throw kino.error("not_found", "no such server");
     let st = null;
-    try { st = await viaResolver(s.url); } catch { return { embed: s.url, label: labelOf(s) }; }
+    try { st = await viaResolver(s.url, s); } catch { return { embed: s.url, label: labelOf(s) }; }
     if (!st) throw kino.error("unavailable", "server gave no stream");
     return { ...st, label: labelOf(s), expiresInSeconds: 3600 };
   }
@@ -203,7 +216,7 @@ async function resolveStream(ref) {
   for (const { s, i } of same) {
     if (Date.now() - t0 > RESOLVE_BUDGET_MS) break;
     let st;
-    try { st = await viaResolver(s.url); } catch {
+    try { st = await viaResolver(s.url, s); } catch {
       // No resolver installed: hand the page to Kino, which asks any installed resolver (or says one is needed).
       return { embed: s.url, label: labelOf(s) };
     }

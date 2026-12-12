@@ -190,3 +190,12 @@ test("browse ref desconocida → items vacíos", async () => {
   assert.deepEqual(result.items, []);
   assert.equal(result.next, undefined);
 });
+
+test("each episode shows the anime's backdrop as its picture (the source has no stills)", async () => {
+  await seededKino([
+    titleRec("77", "Beerus", { kp: 1, backdrop: "/b.jpg" }),
+    { id: "t:77:k0", title: "", sort: 77, data: { e: "s1e1,s1e2" } },
+  ]);
+  const { episodes } = await mod.episodes("s:77");
+  assert.deepEqual(episodes.map((e) => e.still), ["https://image.tmdb.org/t/p/w780/b.jpg", "https://image.tmdb.org/t/p/w780/b.jpg"]);
+});

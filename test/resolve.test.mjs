@@ -85,3 +85,18 @@ test("Delta (its host hangs the resolver) is tried last: Epsilon, then Gamma, wi
   assert.equal(st.url, "https://cdn/ok.m3u8");
   assert.deepEqual(st.alternatives.map((a) => a.label), ["Gamma · Latino", "Delta · Latino"]);
 });
+
+test("resolve logs each server it tries: its name, language, the URL handed to the resolver, the time and the outcome", async () => {
+  const servers = [
+    { server: "Gamma", lang: "lat", url: "https://juliaeachsomeone.com/e/2" },
+    { server: "Epsilon", lang: "lat", url: "https://lplaygo.com/e/1" },
+  ];
+  await kinoWith(servers, (url) => { if (url.includes("lplaygo")) throw Object.assign(new Error("boom"), { code: "timeout" }); return { streams: [{ url: "https://cdn/ok.m3u8" }] }; });
+  const lines = [];
+  globalThis.kino.log = (m) => lines.push(String(m));
+  await mod.resolve("s:1234:s1e5");
+  const all = lines.join("\n");
+  assert.match(all, /s1e5.*2 servers/);
+  assert.match(all, /Epsilon · lat .*https:\/\/lplaygo\.com\/e\/1.*timeout/);
+  assert.match(all, /Gamma · lat .*https:\/\/juliaeachsomeone\.com\/e\/2.*ok/);
+});
