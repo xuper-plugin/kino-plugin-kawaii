@@ -101,24 +101,10 @@ async function ensureIndex(refreshDue) {
   return ix;
 }
 
-// ── Vault ────────────────────────────────────────────────────────────────────
+// ── Catalog key ──────────────────────────────────────────────────────────────
 
-/** Read catalogKey from vault (AES-CBC blob). Call only from screenEvent. */
-export async function getCatalogKey() {
-  const blob = await kino.vault.get();
-  if (!blob || typeof blob !== "object") {
-    throw Object.assign(new Error("vault: unexpected response"), { code: "unavailable" });
-  }
-  const json = kino.crypto.decrypt("aes-256-cbc", {
-    key: kino.secret("constKey"), iv: blob.iv, ivEncoding: "hex",
-    data: blob.data, inputEncoding: "base64", outputEncoding: "utf8",
-  });
-  const { catalogKey } = JSON.parse(json);
-  if (typeof catalogKey !== "string" || !catalogKey) {
-    throw Object.assign(new Error("vault: missing catalogKey"), { code: "unavailable" });
-  }
-  return catalogKey;
-}
+/** Returns the AES-256-GCM key for catalog files (sealed secret). */
+export function getCatalogKey() { return kino.secret("catalogKey"); }
 
 // ── Import step ───────────────────────────────────────────────────────────────
 
@@ -145,7 +131,7 @@ export async function step(opts = {}) {
     return { done: true, progress: 1, label: "Catálogo al día" };
   }
 
-  const catalogKey = opts.catalogKey != null ? opts.catalogKey : await getCatalogKey();
+  const catalogKey = opts.catalogKey ?? getCatalogKey();
   const ix         = await ensureIndex(refreshDue);
   const parts      = ix.base.parts;
   const total      = parts.length;

@@ -21,7 +21,6 @@
     "screen",
     "catalog",
     "storageLarge",
-    "vault",
     "identity"
   ],
   "catalogLarge": true,
@@ -70,14 +69,14 @@
     }
   ],
   "secrets": {
-    "constKey": {
-      "seal": "kino-sealed:v1:doOCyX2Y4Hdd0iXlNkbcJfCkFiOnX8uLaS87nQ9PcH_nGQ6UwlcGszhVJ126OR1PUFmHZRDkcBZdIDX9eG6kr3CuvlszYl0YuBvuA8oT_a86VbQx1622YfP2VFHMM9836I-_jrJQ5U2oSuLF7ZVEqp89ARZomm7XdgHJuw",
+    "catalogKey": {
+      "seal": "kino-sealed:v1:PYmQE0TQksGd9g7_KN_R963TVbadK3GEo5gpaoSQET_Z3irWa5q0sDm7Kew_qWg_XqIRgUyufhMpCLAGu9G5cpd0YAOdoNwYaAw1Zfrb2M-FMOSajSRHh4nXLbUavaddcqH7APS7Bi3BGmNfYlhPOl1DIhYk5stXe1eB9A",
       "use": "cipher-key",
       "encoding": "hex"
     }
   },
   "signature": {
     "authorKey": "6693946bd5c56196960959c4b9665fad5094374bcb85ddb282f8bf762c835263",
-    "value": "026b8e568bb9853fb1330ee68cd7832aa6485b340b03c825e95500191106a24850c1d993883685b583b9e25c63f6717192619042c40c9d85c9641b65e344bc02"
+    "value": "a52ee37794bb61e0ce6b9ecaf12a1e80b0e178aa29798c2b6c57cf6b228382b07ebb648796732eafddf379316441e196c8fd2d2f372c59bc0ace817e4232550d"
   }
 }

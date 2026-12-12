@@ -191,7 +191,7 @@ function progressView(st, timer) {
     type: "Column", key: "gate-body", crossAxisAlignment: "center", mainAxisAlignment: "center", gap: 16,
     children: [
       { type: "LinearProgressIndicator", key: "gate-bar", ...(st.importing && st.progress != null ? { value: st.progress } : {}) },
-      { type: "Text", key: "gate-label", text: label, textEn: label, style: "body1", textAlign: "center" },
+      { type: "Text", key: "gate-label", text: label, textEn: label, style: "p", textAlign: "center" },
     ],
   };
   return { type: "Scaffold", key: "gate-root", body, every: timer };
@@ -226,26 +226,19 @@ export async function screenEvent(ev) {
     switch (name) {
       case "syncTick": {
         const st = (ev && ev.state) || {};
-        // reuse catalogKey from state; on first tick fetch it from vault (one vault call per session)
-        let catalogKey = st.catalogKey;
-        if (!catalogKey) {
-          try { catalogKey = await getCatalogKey(); }
-          catch (e) {
-            return { state: { syncing: false, syncFailed: true, vaultError: (e && e.code) || "unavailable" } };
-          }
-        }
+        const catalogKey = getCatalogKey();
         let r;
         try { r = await step({ catalogKey }); }
         catch (e) {
           try { kino.log("syncTick step failed: " + ((e && (e.code || e.message)) || e)); } catch { /* no log */ }
           return { state: { syncing: false, syncFailed: true } };
         }
-        if (r.done) return { state: { syncing: false, syncFailed: false, ready: true, catalogKey } };
-        return { state: { syncing: true, progress: r.progress, label: r.label, catalogKey } };
+        if (r.done) return { state: { syncing: false, syncFailed: false, ready: true } };
+        return { state: { syncing: true, progress: r.progress, label: r.label } };
       }
       case "refreshCatalog":
         try { markRefreshDue(); } catch { /* storage refused */ }
-        return { state: { syncing: true, catalogKey: undefined } };
+        return { state: { syncing: true } };
       default:
         return {};
     }

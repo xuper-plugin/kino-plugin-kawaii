@@ -86,24 +86,8 @@ async function ensureIndex(refreshDue) {
   kino.storage.remove(K.refreshDue);
   return ix;
 }
-async function getCatalogKey() {
-  const blob = await kino.vault.get();
-  if (!blob || typeof blob !== "object") {
-    throw Object.assign(new Error("vault: unexpected response"), { code: "unavailable" });
-  }
-  const json = kino.crypto.decrypt("aes-256-cbc", {
-    key: kino.secret("constKey"),
-    iv: blob.iv,
-    ivEncoding: "hex",
-    data: blob.data,
-    inputEncoding: "base64",
-    outputEncoding: "utf8"
-  });
-  const { catalogKey } = JSON.parse(json);
-  if (typeof catalogKey !== "string" || !catalogKey) {
-    throw Object.assign(new Error("vault: missing catalogKey"), { code: "unavailable" });
-  }
-  return catalogKey;
+function getCatalogKey() {
+  return kino.secret("catalogKey");
 }
 async function pollJob(jobId) {
   let st = await kino.catalog.importStatus(jobId);
@@ -119,7 +103,7 @@ async function step(opts = {}) {
   if (seq > 0 && !refreshDue) {
     return { done: true, progress: 1, label: "Cat\xE1logo al d\xEDa" };
   }
-  const catalogKey = opts.catalogKey != null ? opts.catalogKey : await getCatalogKey();
+  const catalogKey = opts.catalogKey ?? getCatalogKey();
   const ix = await ensureIndex(refreshDue);
   const parts = ix.base.parts;
   const total = parts.length;
@@ -580,7 +564,7 @@ function progressView(st, timer) {
     gap: 16,
     children: [
       { type: "LinearProgressIndicator", key: "gate-bar", ...st.importing && st.progress != null ? { value: st.progress } : {} },
-      { type: "Text", key: "gate-label", text: label, textEn: label, style: "body1", textAlign: "center" }
+      { type: "Text", key: "gate-label", text: label, textEn: label, style: "p", textAlign: "center" }
     ]
   };
   return { type: "Scaffold", key: "gate-root", body, every: timer };
@@ -612,14 +596,7 @@ async function screenEvent(ev) {
     switch (name) {
       case "syncTick": {
         const st = ev && ev.state || {};
-        let catalogKey = st.catalogKey;
-        if (!catalogKey) {
-          try {
-            catalogKey = await getCatalogKey();
-          } catch (e) {
-            return { state: { syncing: false, syncFailed: true, vaultError: e && e.code || "unavailable" } };
-          }
-        }
+        const catalogKey = getCatalogKey();
         let r;
         try {
           r = await step({ catalogKey });
@@ -630,15 +607,15 @@ async function screenEvent(ev) {
           }
           return { state: { syncing: false, syncFailed: true } };
         }
-        if (r.done) return { state: { syncing: false, syncFailed: false, ready: true, catalogKey } };
-        return { state: { syncing: true, progress: r.progress, label: r.label, catalogKey } };
+        if (r.done) return { state: { syncing: false, syncFailed: false, ready: true } };
+        return { state: { syncing: true, progress: r.progress, label: r.label } };
       }
       case "refreshCatalog":
         try {
           markRefreshDue();
         } catch {
         }
-        return { state: { syncing: true, catalogKey: void 0 } };
+        return { state: { syncing: true } };
       default:
         return {};
     }
