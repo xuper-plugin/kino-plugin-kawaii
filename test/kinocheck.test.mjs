@@ -32,6 +32,8 @@ const CASES = [
   ["phone explorar", { device: "phone", caps: ["immersive"], state: {}, route: { name: "explore" } }],
   ["tv explorar", { device: "tv", caps: [], state: {}, route: { name: "explore" } }],
   ["phone ajustes", { device: "phone", caps: ["immersive"], state: {}, route: { name: "settings" } }],
+  ["phone importing banner", { device: "phone", caps: ["immersive"], state: { importing: true, importPct: 40 } }],
+  ["tv updating banner", { device: "tv", caps: ["focusDetails"], state: { updating: true, importPct: 60 } }],
 ];
 
 for (const [name, ctx] of CASES) {

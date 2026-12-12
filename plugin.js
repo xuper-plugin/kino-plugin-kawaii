@@ -1142,14 +1142,28 @@ var railSkeleton = (n) => ({ type: "Column", key: "skel" + n, gap: 8, children: 
 ] });
 var sectionRoot = (state, section2, waiting = false) => ({ ...loadRoot(state, waiting), ...section2 === "home" ? {} : { onBack: "nav.home" } });
 var pctOf = (v) => Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
-var importingRows = (state) => state && state.importing ? [{
-  type: "Text",
-  key: "importing",
-  style: "caption",
-  color: "muted",
-  text: `Importando cat\xE1logo\u2026 ${pctOf(state.importPct)} %`,
-  textEn: `Importing catalog\u2026 ${pctOf(state.importPct)} %`
-}] : state && state.updating ? [{ type: "Text", key: "updating", style: "caption", color: "muted", text: "Actualizando cat\xE1logo\u2026", textEn: "Updating catalog\u2026" }] : [];
+var importingRows = (state) => {
+  const busy = state && (state.importing || state.updating);
+  if (!busy) return [];
+  const pct = pctOf(state.importPct);
+  const es = state.importing ? `Importando cat\xE1logo\u2026 ${pct} %` : `Actualizando cat\xE1logo\u2026 ${pct} %`;
+  const en = state.importing ? `Importing catalog\u2026 ${pct} %` : `Updating catalog\u2026 ${pct} %`;
+  return [{ type: "Card", key: "importing", variant: "filled", children: [{ type: "Column", key: "importingIn", padding: 16, gap: 8, children: [
+    { type: "Row", key: "importingHead", gap: 8, crossAxisAlignment: "center", children: [
+      { type: "Icon", key: "importingIcon", name: "download", color: "primary" },
+      { type: "Text", key: "importingText", style: "label", bold: true, flex: 1, text: es, textEn: en }
+    ] },
+    { type: "LinearProgressIndicator", key: "importingBar", value: pct / 100 },
+    {
+      type: "Text",
+      key: "importingHint",
+      style: "caption",
+      color: "muted",
+      text: "Ya puedes ver lo que est\xE1 en pantalla; el resto llega solo.",
+      textEn: "You can watch what is on screen already; the rest comes in by itself."
+    }
+  ] }] }];
+};
 function homeView(ctx, data, { section: section2 = "home", kind } = {}) {
   const c = caps(ctx);
   const state = ctx && ctx.state || {};

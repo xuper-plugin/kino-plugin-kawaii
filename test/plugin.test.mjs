@@ -114,7 +114,7 @@ test("the Home's reload also looks for a new catalog, and its import runs behind
   assert.equal(r.state.updating, true);
   const tree = await P.screen(PHONE(r.state));
   assert.ok([].concat(tree.every || []).some((t) => t.event === "syncTick"));
-  assert.ok(find(tree, "updating"), "the line on top says the catalog is being updated");
+  assert.ok(find(tree, "importing"), "the banner on top says the catalog is being updated");
 });
 
 test("the first seconds' gate says the catalog is being prepared, never 'Sin catálogo'", async () => {

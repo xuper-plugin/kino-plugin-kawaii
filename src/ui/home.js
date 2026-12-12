@@ -36,9 +36,23 @@ const pctOf = (v) => Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
  * The discreet line on top: "Importando catálogo… N %" while the rest of the base is still coming in (`state.importing`), else
  * "Actualizando catálogo…" while the Reload button's changes are being applied (`state.updating`); `[]` when neither.
  */
-export const importingRows = (state) => (state && state.importing ? [{ type: "Text", key: "importing", style: "caption", color: "muted",
-  text: `Importando catálogo… ${pctOf(state.importPct)} %`, textEn: `Importing catalog… ${pctOf(state.importPct)} %` }]
-  : state && state.updating ? [{ type: "Text", key: "updating", style: "caption", color: "muted", text: "Actualizando catálogo…", textEn: "Updating catalog…" }] : []);
+export const importingRows = (state) => {
+  const busy = state && (state.importing || state.updating);
+  if (!busy) return [];
+  const pct = pctOf(state.importPct);
+  const es = state.importing ? `Importando catálogo… ${pct} %` : `Actualizando catálogo… ${pct} %`;
+  const en = state.importing ? `Importing catalog… ${pct} %` : `Updating catalog… ${pct} %`;
+  // a banner the person sees (the owner's ask): what is coming in, how far, a bar; it goes once the catalog is in
+  return [{ type: "Card", key: "importing", variant: "filled", children: [{ type: "Column", key: "importingIn", padding: 16, gap: 8, children: [
+    { type: "Row", key: "importingHead", gap: 8, crossAxisAlignment: "center", children: [
+      { type: "Icon", key: "importingIcon", name: "download", color: "primary" },
+      { type: "Text", key: "importingText", style: "label", bold: true, flex: 1, text: es, textEn: en },
+    ] },
+    { type: "LinearProgressIndicator", key: "importingBar", value: pct / 100 },
+    { type: "Text", key: "importingHint", style: "caption", color: "muted",
+      text: "Ya puedes ver lo que está en pantalla; el resto llega solo.", textEn: "You can watch what is on screen already; the rest comes in by itself." },
+  ] }] }];
+};
 
 /** The home screen for [ctx] from [data] (or null while it is not in). `section` / `kind` let the sections reuse it. */
 export function homeView(ctx, data, { section = "home", kind } = {}) {

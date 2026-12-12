@@ -55,3 +55,16 @@ test("phone: no data yet draws skeletons, never an empty screen", () => {
   const tree = homeView(PHONE, null);
   assert.ok(find(tree, "heroSkeleton"));
 });
+
+test("while the catalog imports, a visible banner with a progress bar sits above the rows; gone once it is in", async () => {
+  const data = await dataFrom(homeDoc());
+  const busy = homeView({ ...PHONE, state: { importing: true, importPct: 40 } }, data);
+  const banner = find(busy, "importing");
+  assert.equal(banner.type, "Card");
+  const bar = nodes(banner).find((n) => n.type === "LinearProgressIndicator");
+  assert.equal(bar.value, 0.4);
+  assert.ok(nodes(banner).some((n) => n.type === "Text" && n.text === "Importando catálogo… 40 %"));
+  const upd = homeView({ ...PHONE, state: { updating: true, importPct: 60 } }, data);
+  assert.ok(nodes(find(upd, "importing")).some((n) => n.type === "Text" && n.text === "Actualizando catálogo… 60 %"));
+  assert.equal(find(homeView(PHONE, data), "importing"), undefined);
+});
