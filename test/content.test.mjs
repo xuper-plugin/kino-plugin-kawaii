@@ -13,6 +13,15 @@ function freshKino() {
   globalThis.kino = kino;
 }
 
+/** freshKino + simula catálogo con parte 0 importada. */
+async function seededKino(records, { recentS = [], genres = {} } = {}) {
+  freshKino();
+  kino.storage.set("kawaii:importPart", "1");
+  if (recentS.length) kino.storage.set("kawaii:recentS", JSON.stringify(recentS));
+  if (Object.keys(genres).length) kino.storage.set("kawaii:genres", JSON.stringify(genres));
+  await kino.catalog.upsert(records);
+}
+
 test.after(() => { delete globalThis.kino; });
 
 const mod = await import("../src/plugin.js");
@@ -36,8 +45,7 @@ test("search en catálogo vacío → []", async () => {
 });
 
 test("search encuentra título → KinoItem con id/ref/title/kind", async () => {
-  freshKino();
-  await kino.catalog.upsert([titleRec("123", "Naruto")]);
+  await seededKino([titleRec("123", "Naruto")]);
   const result = await mod.search({ q: "Naruto", cursor: null });
   assert.ok(result.length > 0);
   const item = result[0];
@@ -125,11 +133,10 @@ test("home en catálogo vacío → array (sin crash)", async () => {
 });
 
 test("home con títulos → al menos fila Recientes", async () => {
-  freshKino();
-  await kino.catalog.upsert([
-    titleRec("1", "Titulo 1"),
-    titleRec("2", "Titulo 2"),
-  ]);
+  await seededKino(
+    [titleRec("1", "Titulo 1"), titleRec("2", "Titulo 2")],
+    { recentS: ["1", "2"] },
+  );
   const result = await mod.home();
   assert.ok(Array.isArray(result));
   assert.ok(result.length >= 1);
@@ -139,11 +146,10 @@ test("home con títulos → al menos fila Recientes", async () => {
 });
 
 test("home con títulos de género → fila del género incluida", async () => {
-  freshKino();
-  await kino.catalog.upsert([
-    titleRec("10", "Attack on Titan", { genres: ["Acción", "Fantasía"] }),
-    titleRec("11", "Kaguya-sama", { genres: ["Comedia", "Romance"] }),
-  ]);
+  await seededKino(
+    [titleRec("10", "Attack on Titan"), titleRec("11", "Kaguya-sama")],
+    { recentS: ["10", "11"], genres: { accion: ["10"], comedia: ["11"] } },
+  );
   const result = await mod.home();
   const genreRefs = result.map(r => r.ref);
   assert.ok(genreRefs.includes("browse:genre:accion") || genreRefs.includes("browse:genre:comedia"),
@@ -153,11 +159,10 @@ test("home con títulos de género → fila del género incluida", async () => {
 // --- browse ---
 
 test("browse:recent devuelve items y next", async () => {
-  freshKino();
-  await kino.catalog.upsert([
-    titleRec("1", "Titulo 1"),
-    titleRec("2", "Titulo 2"),
-  ]);
+  await seededKino(
+    [titleRec("1", "Titulo 1"), titleRec("2", "Titulo 2")],
+    { recentS: ["1", "2"] },
+  );
   const result = await mod.browse("browse:recent", null);
   assert.ok(Array.isArray(result.items));
   assert.ok(result.items.length > 0);
@@ -165,11 +170,10 @@ test("browse:recent devuelve items y next", async () => {
 });
 
 test("browse:genre:accion filtra por género", async () => {
-  freshKino();
-  await kino.catalog.upsert([
-    titleRec("1", "Accion Anime", { genres: ["Acción"] }),
-    titleRec("2", "Comedia Anime", { genres: ["Comedia"] }),
-  ]);
+  await seededKino(
+    [titleRec("1", "Accion Anime"), titleRec("2", "Comedia Anime")],
+    { recentS: ["1", "2"], genres: { accion: ["1"] } },
+  );
   const result = await mod.browse("browse:genre:accion", null);
   assert.ok(Array.isArray(result.items));
   // Solo debe haber el de acción
