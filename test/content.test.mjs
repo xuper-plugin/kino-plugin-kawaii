@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createKino } from "../sdk/kino-shim.mjs";
+import { resetHome } from "../src/data/home.js";
+import { resetHomeFile } from "../src/catalog/home.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const manifest = JSON.parse(readFileSync(join(root, "kino-plugin.json"), "utf8"));
@@ -11,6 +13,7 @@ const manifest = JSON.parse(readFileSync(join(root, "kino-plugin.json"), "utf8")
 function freshKino() {
   const { kino } = createKino(manifest);
   globalThis.kino = kino;
+  resetHome(); resetHomeFile(); // a fresh kino is a fresh plugin: nothing kept in memory
 }
 
 /** freshKino + simula catálogo con parte 0 importada. */

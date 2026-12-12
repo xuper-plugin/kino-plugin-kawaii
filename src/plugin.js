@@ -1,21 +1,49 @@
-// Entry de Kawaii: catálogo offline (kino.catalog) + servidores embed resueltos por el resolutor de xuper.
-import { step, status, getCatalogKey, markRefreshDue } from "./catalog/sync.js";
+// Entry de Kawaii: catálogo offline (kino.catalog) + servidores embed resueltos por el resolutor de xuper. La pantalla propia es
+// la de MegaVideo (src/ui/*), alimentada por el archivo home del generador (src/catalog/home.js) antes de que llegue el catálogo.
+import { step, status, getCatalogKey, markRefreshDue, readIndex, fetchIndexNow, getFacets, getGenres } from "./catalog/sync.js";
+import { ensureHomeFile, readHomeFile, homeCard } from "./catalog/home.js";
 import { readHome, loadHome, homeStale } from "./data/home.js";
-import { img, isTitleRec, card, cards, homeRows, browseIds } from "./data/rows.js";
-import { homeView } from "./ui/home.js";
+import { img, isTitleRec, card, cards, homeFileCard, browseIds } from "./data/rows.js";
+import { isSection, navSection } from "./ui/shell.js";
+import { isHomeTick, HOME_RETRY, nextHomeGen } from "./ui/home.js";
+import { sectionTree } from "./ui/section.js";
+import { menuView, fromOf } from "./ui/menu.js";
+import { exOf, results, exploreTree, EX_EVENTS, EX_MAX, PAGE_N } from "./explore.js";
+import { GENRES } from "./data/rows.js";
+import { shell } from "./ui/shell.js";
 
 const PAGE = 20;
 
 /** The anime id of any kawaii ref: "s:<id>", "s:<id>:s1e5", "s:<id>:s1e5:alt2". */
 const animeIdOf = (ref) => String(ref).split(":")[1] ?? "";
 
+/** Kino's Home: the rows of the screen's data (home file, else catalog), without the sections' own. */
 export async function home() {
-  if (!status().usable) return [];
-  return homeRows();
+  let d = readHome();
+  if ((!d || homeStale()) && (readHomeFile() || status().usable)) d = await loadHome();
+  if (!d) return [];
+  return d.rows.filter((r) => !r.id.startsWith("sec.") && r.items.length).map((r) => ({ id: r.id, title: r.title, titleEn: r.titleEn, ...(r.ref ? { ref: r.ref } : {}), items: r.items }));
+}
+
+/** The cards of a home-file row (by its file id), or null when the file has no such row. */
+function fileRow(id) {
+  const r = readHomeFile()?.rows.find((x) => x.id === id);
+  return r ? r.items.map(homeFileCard) : null;
 }
 
 export async function browse(ref, cursor) {
   const offset = cursor ? parseInt(cursor, 10) || 0 : 0;
+  const page = (list) => ({ items: list.slice(offset, offset + PAGE), next: offset + PAGE < list.length ? String(offset + PAGE) : undefined });
+  if (ref === "browse:new" || ref === "browse:premieres") return page(fileRow(ref === "browse:new" ? "new" : "premieres") ?? []);
+  const kind = /^browse:kind:(movie|series)$/.exec(ref);
+  if (kind) {
+    const k = kind[1] === "movie" ? "m" : "s";
+    const facets = getFacets();
+    const ids = Object.keys(facets).filter((id) => facets[id][0] === k).sort((a, b) => Number(b) - Number(a));
+    if (!ids.length) return page(fileRow(`kind.${kind[1]}.trend`) ?? []);
+    const items = await cards(ids.slice(offset, offset + PAGE));
+    return { items, next: offset + PAGE < ids.length ? String(offset + PAGE) : undefined };
+  }
   const ids = browseIds(ref) ?? [];
   const items = await cards(ids.slice(offset, offset + PAGE));
   return { items, next: offset + PAGE < ids.length ? String(offset + PAGE) : undefined };
@@ -29,11 +57,13 @@ export async function search(query) {
 }
 
 export async function details(ref) {
-  const [rec] = await kino.catalog.get(["t:" + animeIdOf(ref)]);
-  if (!rec) return null;
-  const d = rec.data ?? {};
+  const id = animeIdOf(ref);
+  const [rec] = await kino.catalog.get(["t:" + id]);
+  // A Home title whose catalog part is not in yet: its card from the home file.
+  const d = rec ? rec.data ?? {} : homeCard(id);
+  if (!d) return null;
   return {
-    title: rec.title,
+    title: rec ? rec.title : d.title,
     poster: img(d.poster, "w500"),
     backdrop: img(d.backdrop, "w1280"),
     genres: d.genres?.length ? d.genres : undefined,
@@ -43,15 +73,24 @@ export async function details(ref) {
   };
 }
 
+/** The episode refs ("s1e5") of a title, in order; null when the catalog does not have the title. */
+async function episodeKeys(animeId) {
+  const [title] = await kino.catalog.get(["t:" + animeId]);
+  if (!title) return null;
+  const kp = title.data?.kp ?? 0;
+  const pageRecs = kp ? await kino.catalog.get(Array.from({ length: kp }, (_, j) => `t:${animeId}:k${j}`)) : [];
+  return pageRecs.flatMap((r) => (r.data?.e ? r.data.e.split(",") : []));
+}
+
 /** Kino reads the seasons from the episodes themselves, so no `seasons` list. */
 export async function episodes(ref) {
   const animeId = animeIdOf(ref);
-  const [title] = await kino.catalog.get(["t:" + animeId]);
-  if (!title) return { episodes: [] };
-  const kp = title.data?.kp ?? 0;
-  const pageRecs = kp ? await kino.catalog.get(Array.from({ length: kp }, (_, j) => `t:${animeId}:k${j}`)) : [];
-  const eps = pageRecs
-    .flatMap((r) => (r.data?.e ? r.data.e.split(",") : []))
+  const keys = await episodeKeys(animeId);
+  if (!keys) {
+    if (homeCard(animeId)) throw kino.error("unavailable", "catalog not yet imported", { userMessage: "Preparando el catálogo, intenta en unos segundos." });
+    return { episodes: [] };
+  }
+  const eps = keys
     .map((epRef) => {
       const m = /^s(\d+)e(\d+)$/.exec(epRef);
       return m ? { season: +m[1], number: +m[2], ref: `s:${animeId}:${epRef}` } : null;
@@ -104,7 +143,10 @@ async function viaResolver(embed) {
 }
 
 export async function resolve(ref) {
-  const { animeId, epRef, alt } = parseRef(ref);
+  const parsed = parseRef(ref);
+  const { animeId, alt } = parsed;
+  // A movie played by its own ref ("s:<id>"): its first episode.
+  const epRef = parsed.epRef ?? ((await episodeKeys(animeId)) ?? [])[0];
   if (!epRef) throw kino.error("not_found", "not an episode ref");
   const servers = await serversOf(animeId, epRef);
   if (!servers.length) throw kino.error("not_found", `no servers for ${epRef}`);
@@ -151,51 +193,139 @@ function progressView(st, timer) {
   return { type: "Scaffold", key: "gate-root", body, every: timer };
 }
 
+// --- the screen (MegaVideo's, src/ui/*) ---
+
+/** The flags of the import the screen's line on top shows ("Importando catálogo… N %" / "Actualizando catálogo…"). */
+function importFlags() {
+  const st = status();
+  return { importing: !st.ready && st.usable && !st.updating, importPct: Math.round((st.progress || 0) * 100), updating: !!st.updating };
+}
+
+// Explorar: the facets of the catalog, filtered here; the page shows the first `n` as cards.
+const exGenres = () => GENRES.map(([slug]) => slug);
+const exState = (state) => exOf(state && state.ex, exGenres());
+let exMemo = /** @type {{ key: string, ids: string[] } | null} */ (null);
+const exKey = (ex) => JSON.stringify([ex.k, ex.g, ex.y, ex.l, ex.o, kino.storage.get("kawaii:seq"), kino.storage.get("kawaii:importPart")]);
+function exRun(ex) {
+  const key = exKey(ex);
+  if (!exMemo || exMemo.key !== key) exMemo = { key, ids: results(getFacets(), ex) };
+  return exMemo;
+}
+async function exView(c) {
+  const ex = exState(c.state);
+  const r = exRun(ex);
+  const items = await cards(r.ids.slice(0, Math.min(ex.n, EX_MAX)));
+  return exploreTree({ ex, genres: exGenres(), items, total: r.ids.length, ctx: c });
+}
+
+/** Ajustes: the catalog's state and Reload (MegaVideo's comes from its std page, which Kawaii has not). */
+function settingsView(c) {
+  const t = (key, style, es, en = es) => ({ type: "Text", key, style, text: es, textEn: en });
+  const body = { type: "Column", key: "settingsPage", flex: 1, gap: 12, padding: 16, children: [
+    t("settingsTitle", "h4", "Ajustes", "Settings"),
+    t("settingsStatus", "p", status().label),
+    { type: "ElevatedButton", key: "settingsReload", icon: "refresh", labelText: "Recargar catálogo", labelTextEn: "Reload catalog", onPressed: "refreshCatalog" },
+  ] };
+  return shell(c, { section: "menu", body, root: { onBack: "back" }, leading: "back" });
+}
+
 export async function screen(arg) {
   const c = arg && typeof arg === "object" ? arg : {};
+  const state = c.state || {};
   const st = status();
   const timer = { ms: 1000, event: "syncTick" };
-
-  if (!st.usable) {
-    return progressView(st, timer);
+  // Nothing to draw yet (no home file, no catalog): the gate, whose ticks bring the home file first.
+  if (!readHomeFile() && !st.usable) return progressView(st, timer);
+  const route = c.route && c.route.name;
+  let tree;
+  if (route === "settings") tree = settingsView(c);
+  else if (route === "explore") tree = await exView(c);
+  else {
+    const section = isSection(state.section) ? state.section : "home";
+    if (section === "menu") tree = menuView(c);
+    else {
+      const data = readHome();
+      // the data is older than what it was read from: the screen asks for it again, once (not after a failed read: its Retry banner is there)
+      const stale = !data || (!state.homeLoad && !state.homeFailed && homeStale());
+      tree = sectionTree(stale && data ? { ...c, state: { ...state, homeLoad: true } } : c, data, section);
+    }
   }
-
-  // Catalog is usable (at least part 0 imported). A copy read mid-import is re-read once more parts are in.
-  const v = st.ready ? "ready" : String(st.progress);
-  let data = readHome();
-  if (homeStale(v)) {
-    try { data = await loadHome(v); } catch { /* catalog might be empty */ }
-  }
-  // If no rows yet (catalog importing but content not ready), show progress
-  if (!data || !data.rows || !data.rows.length) return progressView(st, timer);
-  const tree = homeView(c, data);
-  // The sync timer only while the import runs: a ready catalog has nothing to tick for.
+  // The import goes on behind the screen: its timer while it runs.
   if (st.ready || !tree || typeof tree !== "object") return tree;
-  const std = tree.every ? (Array.isArray(tree.every) ? tree.every : [tree.every]) : [];
+  const std = tree.every ? [].concat(tree.every) : [];
   return { ...tree, every: [...std, timer] };
+}
+
+const INDEX_RETRY_MS = 5 * 60 * 1000; // without a home file, the index is read again for one at most this often
+
+/** A section event: the section in the state; Explorar is a route of its own; the menu remembers where it was opened. */
+function navigate(ev, section) {
+  const state = (ev && ev.state) || {};
+  const route = ev && ev.route && (ev.route.name === "explore" || ev.route.name === "settings") ? ev.route.name : null;
+  const under = state.section === "menu" ? fromOf(state) : fromOf({ from: state.section });
+  if (section === "explore") return route === "explore" ? { state: {} } : { route: { push: "explore" }, state: { ex: exState(state), section: under } };
+  const out = { state: { section, homeLoad: homeStale(), homeFailed: false, ...(section === "menu" ? { from: under } : {}) } };
+  return route ? { ...out, route: { pop: true } } : out;
 }
 
 export async function screenEvent(ev) {
   // normalize event name: Kino uses `name` or `event`; tests may use `type`
   const name = ev && (ev.name != null ? ev.name : ev.event != null ? ev.event : ev.type);
+  const state = (ev && ev.state) || {};
   try {
+    if (isHomeTick(name)) {
+      try { await loadHome(); return { state: { homeLoad: false, homeFailed: false } }; } catch (e) {
+        try { kino.log("home failed: " + ((e && (e.code || e.message)) || e)); } catch { /* no log */ }
+        return { state: { homeLoad: false, homeFailed: true } };
+      }
+    }
     switch (name) {
       case "syncTick": {
-        const catalogKey = getCatalogKey();
+        // The home file first: with it the Home draws at once, before any part of the catalog.
+        if (!readHomeFile()) {
+          const at = Number(kino.storage.get("kawaii:indexAt") || 0);
+          try { if (!readIndex()?.home && Date.now() - at > INDEX_RETRY_MS) await fetchIndexNow(); } catch { /* step() reads it */ }
+          if (await ensureHomeFile()) return { state: { homeLoad: true, ...importFlags() } };
+        }
         let r;
-        try { r = await step({ catalogKey }); }
+        try { r = await step({ catalogKey: getCatalogKey() }); }
         catch (e) {
           try { kino.log("syncTick step failed: " + ((e && (e.code || e.message)) || e)); } catch { /* no log */ }
-          return { state: { syncing: false, syncFailed: true } };
+          return { state: { syncing: false, syncFailed: true, ...importFlags() } };
         }
-        if (r.done) return { state: { syncing: false, syncFailed: false, ready: true } };
-        return { state: { syncing: true, progress: r.progress, label: r.label } };
+        return { state: { syncing: !r.done, syncFailed: false, progress: r.progress, label: r.label, ...importFlags(), ...(homeStale() ? { homeLoad: true } : {}) } };
       }
       case "refreshCatalog":
         try { markRefreshDue(); } catch { /* storage refused */ }
-        return { state: { syncing: true } };
-      default:
+        return { state: { syncing: true }, toast: { text: "Recargando el catálogo…", textEn: "Reloading the catalog…", role: "info" } };
+      case "searchWait": {
+        const pct = Math.min(99, Math.round((status().progress || 0) * 100));
+        return { toast: { text: `Espera a que termine de importarse el catálogo (${pct} %). La búsqueda se activa al terminar.`, textEn: `Wait for the catalog to finish importing (${pct} %). Search turns on when it finishes.`, role: "info" } };
+      }
+      case "openSettings":
+        return { route: { push: "settings" } };
+      case "back":
+        return { route: { pop: true } };
+      case HOME_RETRY:
+        return { state: { homeLoad: true, homeFailed: false, homeGen: nextHomeGen(state) } };
+      case "exLoad":
         return {};
+      case "exMore": {
+        const ex = exState(state);
+        return { state: { ex: { ...ex, n: Math.min(EX_MAX, ex.n + PAGE_N) } } };
+      }
+      case "close_screen":
+        return { close: true };
+      default: {
+        if (name === "nav" && typeof ev.value === "string") return navigate(ev, navSection("nav." + ev.value) || "home"); // the TV's tabs
+        if (navSection(name)) return navigate(ev, navSection(name));
+        if (typeof name === "string" && Object.hasOwn(EX_EVENTS, name)) {
+          const v = ev && ev.value !== undefined ? ev.value : ev && ev.arg;
+          const ex = exOf(EX_EVENTS[name](exState(state), typeof v === "boolean" ? v : String(v == null ? "all" : v)), exGenres());
+          return { state: { ex: { ...ex, n: PAGE_N } } };
+        }
+        return {};
+      }
     }
   } catch (e) {
     try { kino.log("screenEvent " + name + " failed: " + ((e && (e.code || e.message)) || e)); } catch { /* no log */ }

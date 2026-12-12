@@ -10,7 +10,8 @@ var K = {
   job: "kawaii:job",
   partAt: "kawaii:partAt",
   recentS: "kawaii:recentS",
-  genres: "kawaii:genres"
+  genres: "kawaii:genres",
+  facets: "kawaii:facets"
 };
 var INDEX_V2_URL = "https://github.com/xuper-plugin/kino-plugin-kawaii/releases/download/catalog/index-v2.json";
 var INDEX_V1_URL = INDEX_V2_URL.replace("index-v2.json", "index.json");
@@ -33,42 +34,50 @@ function loadLists() {
   return {
     S: parse(kino.storage.get(K.recentS), []),
     // id[]
-    G: parse(kino.storage.get(K.genres), {})
+    G: parse(kino.storage.get(K.genres), {}),
     // {genre: id[]}
+    F: parse(kino.storage.get(K.facets), {})
+    // {id: [kind, genres, year, langs]}
   };
 }
-function saveLists(L) {
-  kino.storage.set(K.recentS, JSON.stringify(L.S));
-  kino.storage.set(K.genres, JSON.stringify(L.G));
+function saveLists(L2) {
+  kino.storage.set(K.recentS, JSON.stringify(L2.S));
+  kino.storage.set(K.genres, JSON.stringify(L2.G));
+  kino.storage.set(K.facets, JSON.stringify(L2.F));
 }
 function applySummary(summary, drop = false) {
-  const L = loadLists();
+  const L2 = loadLists();
   for (const t of Array.isArray(summary) ? summary : []) {
     if (!Array.isArray(t) || !t[0]) continue;
     const id = String(t[0]);
     if (drop) {
-      L.S = L.S.filter((x) => x !== id);
-      for (const name of Object.keys(L.G)) {
-        L.G[name] = L.G[name].filter((x) => x !== id);
-        if (!L.G[name].length) delete L.G[name];
+      delete L2.F[id];
+      L2.S = L2.S.filter((x) => x !== id);
+      for (const name of Object.keys(L2.G)) {
+        L2.G[name] = L2.G[name].filter((x) => x !== id);
+        if (!L2.G[name].length) delete L2.G[name];
       }
       continue;
     }
-    if (!L.S.includes(id)) L.S.push(id);
+    if (!L2.S.includes(id)) L2.S.push(id);
     const genres = Array.isArray(t[2]) ? t[2] : [];
+    L2.F[id] = [t[1] === "m" ? "m" : "s", genres.map(String), Number(t[4]) || 0, typeof t[5] === "string" ? t[5] : ""];
     for (const g of genres) {
       const name = String(g);
-      if (!L.G[name]) L.G[name] = [];
-      if (!L.G[name].includes(id)) L.G[name].push(id);
+      if (!L2.G[name]) L2.G[name] = [];
+      if (!L2.G[name].includes(id)) L2.G[name].push(id);
     }
   }
-  saveLists(L);
+  saveLists(L2);
 }
 function getRecentS() {
   return parse(kino.storage.get(K.recentS), []);
 }
 function getGenres() {
   return parse(kino.storage.get(K.genres), {});
+}
+function getFacets() {
+  return parse(kino.storage.get(K.facets), {});
 }
 async function fetchIndex() {
   for (const url of [INDEX_V2_URL, INDEX_V1_URL]) {
@@ -79,14 +88,21 @@ async function fetchIndex() {
   }
   throw Object.assign(new Error("fetchIndex: no valid index"), { code: "download_failed" });
 }
+function readIndex() {
+  return parse(kino.storage.get(K.index), null);
+}
+async function fetchIndexNow() {
+  const ix = await fetchIndex();
+  kino.storage.set(K.index, JSON.stringify(ix));
+  kino.storage.set(K.indexAt, String(Date.now()));
+  return ix;
+}
 async function ensureIndex(refreshDue) {
   const cached = kino.storage.get(K.index);
   const cachedAt = Number(kino.storage.get(K.indexAt) ?? 0);
   const fresh = cached && !refreshDue && Date.now() - cachedAt < INDEX_TTL_MS;
   if (fresh) return parse(cached, null);
-  const ix = await fetchIndex();
-  kino.storage.set(K.index, JSON.stringify(ix));
-  kino.storage.set(K.indexAt, String(Date.now()));
+  const ix = await fetchIndexNow();
   kino.storage.remove(K.refreshDue);
   return ix;
 }
@@ -228,6 +244,60 @@ function markRefreshDue() {
   open = null;
 }
 
+// src/catalog/home.js
+var K2 = { file: "kawaii:homeFile", sha: "kawaii:homeSha" };
+var TIMEOUT_MS = 4e3;
+var memo = (
+  /** @type {any} */
+  null
+);
+var str = (v) => typeof v === "string" && v.length > 0;
+function validHomeFile(doc) {
+  if (!doc || typeof doc !== "object" || doc.v !== 1 || !Array.isArray(doc.rows)) return null;
+  const rows = doc.rows.filter((r) => r && str(r.id) && str(r.title) && Array.isArray(r.items)).map((r) => ({ ...r, items: r.items.filter((c) => c && str(c.id) && str(c.title) && str(c.poster)) })).filter((r) => r.items.length > 0);
+  return rows.length ? { v: 1, at: Number(doc.at) || 0, rows } : null;
+}
+function readHomeFile() {
+  if (memo) return memo;
+  try {
+    memo = validHomeFile(JSON.parse(kino.storage.get(K2.file) || "null"));
+  } catch {
+    memo = null;
+  }
+  return memo;
+}
+var homeFileSha = () => readHomeFile() ? String(kino.storage.get(K2.sha) || "") : "";
+function homeCard(id) {
+  const f = readHomeFile();
+  if (!f) return null;
+  for (const r of f.rows) for (const c of r.items) if (c.id === String(id)) return c;
+  return null;
+}
+async function ensureHomeFile({ timeoutMs = TIMEOUT_MS } = {}) {
+  try {
+    const h = readIndex()?.home;
+    if (!h || !str(h.url) || !str(h.sha256) || !str(h.iv)) return false;
+    if (h.sha256 === kino.storage.get(K2.sha) && readHomeFile()) return false;
+    const r = await kino.fetch(h.url, { timeoutMs });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const body = r.base64();
+    if (kino.crypto.hash("sha256", body, { inputEncoding: "base64" }) !== h.sha256) throw new Error("bad hash");
+    const gz = kino.crypto.decrypt("aes-256-gcm", { key: getCatalogKey(), keyEncoding: "hex", iv: h.iv, ivEncoding: "hex", data: body, outputEncoding: "base64" });
+    const doc = validHomeFile(JSON.parse(kino.crypto.gunzip(gz)));
+    if (!doc) throw new Error("not a home file");
+    kino.storage.set(K2.file, JSON.stringify(doc));
+    kino.storage.set(K2.sha, h.sha256);
+    memo = doc;
+    return true;
+  } catch (e) {
+    try {
+      kino.log("home file: " + (e && (e.code || e.message) || e));
+    } catch {
+    }
+    return false;
+  }
+}
+
 // src/data/rows.js
 var TMDB = "https://image.tmdb.org/t/p/";
 function img(path, size) {
@@ -249,6 +319,20 @@ function card(record) {
     overview: d.overview || void 0,
     genres: d.genres?.length ? d.genres : void 0,
     ids: d.ids?.mal || d.ids?.anilist ? d.ids : void 0
+  };
+}
+function homeFileCard(c) {
+  return {
+    id: c.id,
+    ref: "s:" + c.id,
+    title: c.title,
+    kind: c.kind === "movie" ? "movie" : "series",
+    year: Number(c.year) || void 0,
+    poster: img(c.poster, "w342"),
+    backdrop: img(c.backdrop, "w1280"),
+    overview: c.overview || void 0,
+    genres: Array.isArray(c.genres) && c.genres.length ? c.genres : void 0,
+    ...c.badge ? { badges: [c.badge] } : {}
   };
 }
 async function cards(ids) {
@@ -294,32 +378,60 @@ function browseIds(ref) {
 // src/data/home.js
 var KEY = "kawaii:ui:home";
 var MAX_AGE_MS = 10 * 60 * 1e3;
-var memo = (
-  /** @type {{ at: number, v: string, rows: any[] } | null} */
+function rowIdOf(id) {
+  if (id === "trend") return "home.1";
+  if (id === "new") return "home.4";
+  if (id === "premieres") return "home.5";
+  if (id.startsWith("genre.")) return "cat." + id.slice(6);
+  const m = /^kind\.(movie|series)\.(.+)$/.exec(id);
+  if (m) return `sec.${m[1] === "movie" ? "m" : "s"}.${m[2]}`;
+  return id;
+}
+var memo2 = (
+  /** @type {HomeData | null} */
   null
 );
+var catalogV = () => {
+  const st = status();
+  return st.ready ? "ready" : String(st.progress);
+};
 function readHome() {
-  if (memo) return memo;
+  if (memo2) return memo2;
   try {
-    const v = kino.storage.get(KEY);
-    if (v) {
-      const d = JSON.parse(v);
-      if (d && Array.isArray(d.rows)) {
-        memo = d;
-        return memo;
-      }
-    }
+    const d = JSON.parse(kino.storage.get(KEY) || "null");
+    if (d && Array.isArray(d.rows) && Array.isArray(d.fresh)) memo2 = d;
   } catch {
   }
-  return null;
+  return memo2;
 }
-function homeStale(v) {
+function homeStale() {
   const d = readHome();
-  return !d || d.v !== v || Date.now() - Number(d.at) > MAX_AGE_MS;
+  if (!d || Date.now() - Number(d.at) > MAX_AGE_MS) return true;
+  const sha = homeFileSha();
+  if (d.src === "file") return d.sha !== sha;
+  return sha !== "" || d.v !== catalogV();
 }
-async function loadHome(v) {
-  const data = { at: Date.now(), v, rows: await homeRows() };
-  memo = data;
+async function loadHome() {
+  const file = readHomeFile();
+  let rows, src;
+  if (file) {
+    src = "file";
+    rows = file.rows.map((r) => ({ id: rowIdOf(r.id), title: r.title, titleEn: r.titleEn || r.title, ...r.ref ? { ref: r.ref } : {}, items: r.items.map(homeFileCard) }));
+  } else {
+    src = "catalog";
+    rows = (await homeRows()).map((r) => ({ ...r, id: r.id === "browse.recent" ? "recent" : r.id.replace(/^browse\.genre\./, "cat.") }));
+  }
+  const first = rows.find((r) => r.id === "home.4") || rows.find((r) => r.id === "recent");
+  const fresh = (first ? first.items : []).filter((c) => c.backdrop);
+  const genre = {}, lang = {};
+  const raw = new Map(file ? file.rows.flatMap((r) => r.items.map((c) => [c.id, c])) : []);
+  for (const c of rows.flatMap((r) => r.items)) {
+    if (c.genres && c.genres[0]) genre[c.id] = c.genres[0];
+    const l = raw.get(c.id)?.langs;
+    if (l) lang[c.id] = l;
+  }
+  const data = { at: Date.now(), src, sha: homeFileSha(), v: src === "catalog" ? catalogV() : "", rows, fresh, genre, lang };
+  memo2 = data;
   try {
     kino.storage.set(KEY, JSON.stringify(data));
   } catch {
@@ -341,9 +453,36 @@ function caps(ctx) {
     focusDetails: list.includes("focusDetails"),
     searchHere: list.includes("searchHere"),
     focusLogo: list.includes("focusLogo"),
+    steadyTimers: list.includes("steadyTimers"),
     insets: { top: dp(i.top), bottom: dp(i.bottom), left: dp(i.left), right: dp(i.right) }
   };
 }
+
+// src/ui/art.js
+var SCRIM_DOWN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAABAAAAABACAMAAACz1PXOAAAAilBMVEUPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChJESyNlAAAALnRSTlMABgwRFx0jKC40OkBFS1FXXWJobnR5f4WLkZacoqits7m/xcrQ1tzi5+3z+f7/wVStEAAAAN5JREFUeNrt1As2QgEABcDbo4SE/EL+Esr+t9c2nHNnFjEJ0GsE1MoA1MoBUCuHQK2MgVqZALVyBNTKFKiVY6BWToBaOQVqZQbUyhlQK3OgVs6BWrkAauUSqJUFUCtXQK1cA7VyA9TKLVArd0CtLIFauQdq5QGolUegVlZArTwBtfIM1MoLUCuvQK28AbXyDtTKB1Arn0CtrIFa+QJqZQPUyjdQKz9ArfwCtbIFamUH1MofUGsIUEsAIABAAIAAAAEAAgAEAAgAEAAgAEAAgAAAAQACAAQACAAQAPCP7AGUwi0VwR7qHwAAAABJRU5ErkJggg==";
+var SCRIM_TOP = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAABAAAAABACAMAAACz1PXOAAAAwFBMVEUPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChJlWjRNAAAAQHRSTlMABQsQFhsgJisxNjtBRkxRVlxhZ2xxd3yCh4ySl5qcnqGjpaepq62vsbO1t7m7vb/BxMbIyszO0NLU1tja3N7g3FmP2QAAAOpJREFUeNrtwYNhAAAAA7DOtm3b3v7/aoc0Sf6AWvkFauUHqJVvoFa+gFr5BGrlA6iVd6BW3oBaeQVq5QWolWegVp6AWnkEauUBqJV7oFbugFq5BWrlBqiVa6BWroBauQRq5QKolXOgVs6AWjkFauUEqJVjoFaOgFo5BGrlAKiVfaBW9oBa2QVqZQeolW2gVraAWtkEamUDqJV1oFbWgFpZBWplBaiVZaBWloBaWQRqZQGolXmgVuaAWpkFamUGqJVpoFamgFqZBGplAqiVcaBWxoBaGQVqZQSolWGgVoaAWhkEamUAqBWg1z/c3oHSGYPitgAAAABJRU5ErkJggg==";
+var SCRIM_RIGHT = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAAEACAMAAAA0mIA0AAAAilBMVEUPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChIPChJESyNlAAAALnRSTlMAAQwXISw3QkxXYm13go2Yoq24w83Y2tzd3+Hi5OXn6ers7e/x8vT19/n6/P3/IHZCjAAAAIZJREFUeNrtzFkCgVAAAMCnSLZQ2Sn77v7XcwCfPps5wITP+/V83G/Xy/l0POzrarfdrFfLxXxWFvl0Ms5Gw0G/l3aTTjuOWuFXFP4kEAgEAoFAIBAIBAKBQCAQCAQCgUAgEAgEAoFAIBAIBAKBQCAQCAQCgUAgEAgEAoFAIBAIBAKBoOnBF57SBgp9IujEAAAAAElFTkSuQmCC";
+var NUMBERS = [
+  ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHoAAADGBAMAAADvf4nZAAAAG1BMVEUAAACKWnWKWnWKWnWKWnVrRlxNMkQuHisPChK9ouw6AAAACXRSTlMAQIC///////8trPVxAAACc0lEQVR42u3aa1LCMBAH8D48AIM9AKMcwAcHEFnAA1ThADh6AHwcQCXHdpoWaNMm2X+q44yz+cxvNs1uOg3ZKOozkug3x3BCNLsaBNl4THrMRiG6wkQ06oNpBk8+odq4RfWkUPP7xzxk7qeFeVBKqdccDh4XeKX0+MrR4BkRLVQ1vohoii7Z+16rDRGB2VoesA4+gkLPj6F18CmUrXUNq09g1dMidB2rHf/B4yL0c0OrnGgQkK1qbLnLpgvFCK0+iC5CsnVYtpuAQjlmfMoNvVKBup0tRLcKBdGnHdli685ssXVmCc3S3dni6s5C4erWtoa0JVs8bSkUnu7a1nxtzRZHWwuFpe3ZYmh7oXB097Zm6sSRLb8e2wvFrxNXtrw6c2XLqyee0E4d+0I7depecI/OXGXm1WPfxJ3aWaQ+HXsf26MX4TrxLppLp0R3AbrfyeIv9Y+sWpfe9cr3CqpU8wtrydcTc5fs8iW0x9bGhyWgT4wH3xGiE2OLbiAdtQ8SiB43Pjk2oE7rv38hUOtPltVx3qDODme/V8J1XB5aH6pDK6j1kx8PzKhuHNaHsC7nXv7PkMC6/idFgK79QRKkHS+b//VGFi1atGjRokWLFi1atGjRokWLFi1atGjRokX/J20b7QvST+C+pH0Zz+1A06N1vbrldr9F5VVds41ggzQstq5Xid31V16vLo1rohmQSmPZtlCPaWw0y+TIoukHXzTyRUhrbtoInkOPXU79cLe7JaRWqqnvub7ZxXqKdXfU/Empt0cCG2uj5v0oHLrqCtuPS3zz92iF3jc0axzUQz4sL3evQt8xw/Prs8GvvL56vhW/AZveFvYaNvu/AAAAAElFTkSuQmCC", "122:198"],
+  ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHoAAADGBAMAAADvf4nZAAAAG1BMVEUAAACKWnWKWnWKWnWKWnVrRlxNMkQuHisPChK9ouw6AAAACXRSTlMAQIC///////8trPVxAAAEc0lEQVR42u1aa3LiMAwmYQ+QQg6QbnMASnOALjHQA4S2B0gLB6AdDkAex97Jw8QPyZFDO9PZjf4m31j6JEuWrcnkGnEn3yPO7wfGGIuXt541dlZDW1na4Z2QyWKDn0VMlfiWCr5jkNzTwJ3Wu91ul9jB+crP+7KW4vONDm/Bz6eykyIlwuf1b+t9KctnY0DQE3r1T5tTqUpRw2Oz42pXbUpAGvjKBPZRMDf+vkdvBMxX94x6r0tUcqPu0+rrAUeXmYF3p1r6pTRJii8+NxktmB6gS5/M6Fr3GPPWtuyTSvcFQvipF53Dlk9JSzeLB9CuXp8I6GrxP1CYvZQlcXGIsxMJnQO8RTSrK0k03qY9Mar63NM4I4LLQlOdMfZKRZdHRXWXzBnnzZMZ35R0UVSPbBRXVXesFG9Yl/y1tgDXrAeiv7Y26CpaH0WzD1boTDC8MtsKXPksFsyGy8f7ju32mM+4x38x9gQt0FQ+cNenncdD0Ns5r/prgJNzlyIiyNt5d+YAVu9oc0Bvp8KRZQN63EBa1pyU2lPbAUoRHk5awk9ZM3jxlEebD5CWdQcFF1z8yEkPgY9ivQLrW8ZjNdQpl5N2yMA/VtxhgF5C9nCBvFXwWAXQiVwvQkB17jIdnSu1asrABTwYfVbzPcB6iqKlzd+q/qRTE8CcJ2qRBcLx3Dpc83ehVUlX3wocrcVarh8PdI/zcJmqOfGs13c9HvP2J02tVC/Q+l7gaLUWFMBpVN+HhRCqT7JFMXAmwtC+rHoKH2u2CFreBdC5pPplg6Ar1bvMl0CHcMeA9oX9n0LnMQBdilm1bWWa9iGwQjf9CHt+f8NaFxAdC3WwE88S3TQVhobR0Su8GBXzC3iFdEuYvyX4Emt4jOimZceadD3Oc9Wxzo1naBJfe9Dmjv4wHB2huYVyB6LnNQu0IacSxMfzOc3sV6z8UxTXSnBiasVVf6E1tP8WzVS/KZzhZ4degTrUjBpqYK92pgYL2KulxGBxwV6N6jCwvy2oDgO7eirlcH97JlIO97dHGmkwZ/q5yIIzMmnwTUhGIw25E0hpkYbcCTCS2QhnOc1s5B7lSDMbuT1KSN5GOMsZaYsgnKWkrIRwVjBSkCOcZSR/OThnq6s4W4yc/T+ceSNn/x5nm5/F2fnHcxaNnI2cjZyNnOmcwW9KI2cjZyNnBs4AUQeMDJyBckvljPUOGBk4wyQgcYZJ3MvZOyw7WXeX2T1/y0M2vu07cA1fmDnreQCP7WcduHxcaA/tRgYuiz8OGRmQLy5cy5EB+dJkOkDx7p7Kh9/OCYMDC+QhlyDtpWY0xOzL3X1kO3AgvVlYzll8Dbp9qxnmsAZ97YzotZpfw9pAj7X+DodFS3v97g/ZoPUWfWwer7bDdkkAv20Tk4s3YKBIeSyOhqh+eSz2iVNzcGF37fN5Xdi9blrQLr18CC+fU2R4B5VPsQY377h7qu3Fm/zoOmf2EigDtVay0oZ5LUQe73WvAU8mro3yK/3wObt7oMny5ovm46/LqX8B2uy51b0NBmsAAAAASUVORK5CYII=", "122:198"],
+  ["data:image/png;base64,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", "122:198"],
+  ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHoAAADGBAMAAADvf4nZAAAAG1BMVEUAAACKWnWKWnWKWnWKWnVrRlxNMkQuHisPChK9ouw6AAAACXRSTlMAQIC///////8trPVxAAAD50lEQVR42u2aW1bbQAyGkzgLSNssIBQvgIsXQIgCLMBcFhAoCzA0CyjOLLvHNo4vkUa/xvSlJ/PUh35n5h/9UoRHo9GQNRn98zU+TYhWJ4HnS6hc17MBMNHKjo/3MNG1mZ5Ta51Zz11S64fnNOTscQH9cs65t+JfS5vqAnl1rsZXZtWP7nNlVuUJ0U0Nu11qu/ZJc+56cwM9JVo3sNsR0cJ047ct2m2IrnC6e3DnPizCC9lt2OWWmE3bN14uy7XFRE9dekM0Mxht26Uz/NKjbryM9LwXL+fcH9yryYFsA83INtCMbAPNyDbQSc+mJvrApib60KYWOia6C6eJkQ3TEyZeOD3nZMM0Y1Oc5myK0xErG6U5m+I0LxukBdkgHbHxQmnWpjDN2hSl2eyE6akgG6Ml2RgtyYZoPjtRWrApSAs2xWjJphgdibIRWpaN0LJsgPbIBmgpOzFatClEizZFaDE7IXrqka3TsRwvnR77ZKu0x6YA7bEpQCc+2Rrts6lO+2VrtF+2Rie+eGm016Yq7bWpSvuyU6fJL9tPa7L9tCbbT3uzU6MVmyq0YlOFVmyq0Ikm20frsn20LttH67J9tJKdfpq16StKszaFaS47c5jmsjNDabbF26A09wfYjlCas+kHSrM2zVCatWmK0pxNd4TSvGyQZmVvUJpt8VKUZm1KKE385xGMZrNzg9JsdhJKS7Ixms1OlJ7wNgVpwaYgLdgUo4XsBGkhOymBaEn2HKIF2St274tvWHbyuvuPNpFkU4HuPnyINpXoDi5lp0y3vsGL2emhm2/RaovXC+VzZ3O1xeuv99bmY9Jbht56azYHeh32VmZor+O4eJ6BLR6/+RJs8Zj18flwMgmQXWXgrIr2rZ0ujr6oLu0pgM6q96Y4RHYpfFldeQBcxGxZJtg6hN5VbgukXRUyW4J16aHv30NPPuTWAiPW0NvweMfmylKXx6vK53dhWXKmfMnzrLTKsUlQdcjrh9GgypTVRTUOOHpRWq7qimy+9bf9z0FRFtdb89ar1tu+6ezFC/6+ASlHGm62Nrh5TC5nGuj+hVu9G8lfXu7L/33eHWoQlvD73X5D/2GmOw/Rp0b6vFthTk30wZjN90uYvgDf7qdKpzmsph7pI32kj/SR/j9o9bfkKXgSi6ENU2BFO3UXPL9WdDS3Bw0mTI/7rf/ONLDY72Fz07Bk/6NCZpoS7f9ln5rGPKPu0XMyXFrVyT124mUaUI3bm+fW4dio1QGX/enCZPVinvihgjf2meJyoPjmt3PvKZm37gwzB4wzR216YU7yuIHPA2pEPATeN9CBA+ij8c/Ly5PZV9e9YTX1L3BFm7pGbht/AAAAAElFTkSuQmCC", "122:198"],
+  ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHoAAADGBAMAAADvf4nZAAAAG1BMVEUAAACKWnWKWnWKWnWKWnVrRlxNMkQuHisPChK9ouw6AAAACXRSTlMAQIC///////8trPVxAAAFHElEQVR42uVa7XniMAwmpQPAlQEozQBcywCFCNoB0pYBAscAlGaAkmTsezBfiSTbkuHufpz/wvtIcmzp1Su3Wpesm/8UjVfUdS8n9gE8K7m3hzEC/5p0LJYlYIAJj5aBAcYcuAfS1Wf8Nj+8Ld0rtfhuTP+qfOuTNW5Mr6pKBCfG2wDwUUlWBgD4q8UAUxG4KgBgSB2fy9A748j1GwAQgo3xJvoW4EWKrlK867HcceP6EJ/SXIze4tMq3vFD4BO05TM5ugRI0JbLN62qLkOnzU/WBnj9a+jsyrbn4ejbv4lGX0yHxmdNh8bnvCfLaYe1BngOR+P7rUIXOC2q0Guc12JFcigBha1CZ8CktVz+uXBClqM3QItBTLL5F7s2C0M/aOFnorOt4SXoScuLTu20qUPRUymagpliYEM/MoSLRQ/oumfJGodOxPSUokGOZsqYCH0Nhs3anoSjSwWallAZ+t/3JdTzwkLDLejXcHQ7EH2NuKntLc7ZbvQ8HH0biL5G3KztYTj6W4GmBViGvkbcrO1+OHoN0O8OHp4sOdhTgNe1AvB0fwna3rHL0AD3KnQmFQxY6kDLd2L9Bmzxf1t+VdXXZvFmL7029KLWx5cLN5yim9tQpG61w9cJLhxwQR9ZGPjPQPQB3g9E79WOSSh6Dx9KyreVHSfB6DLlNk7cfZud64SizdUbewuwq6vAxhW9O2NcgTYb1wlFm7ZkGIze0d9J4J4fjHfC1Ra4SOlZ4+OqUpkKfFFjbQONm/dXletYMFEEXiLXI1C5niHXRyqVaosOzE7IzVWud5CkOVPteh+r3yrl4RkLwbPgwI1xLPeUm10ZtQROVOgpk7+nv6R6bEPELo8E4F0QuNn2+lc7s4cPQeDmm8+abh/WnLtniUO9L+qUZcqmCJTW787w4jCY6Q5GvO8ZLcbmn+/5kaiYihXFwJ3iNa2mbVYYibnIv5nOI+ZUlYiLfMv0a7VJUY1e9Zg7UHA04jSlqjPDiLn9Jass7DcJsdIe4zr9ZGZ1B0+DLh1o5PSkd4S9w4jueiZvPXo08LW85WIytqJhi+gkR9Pm0kKnQdNCp5EWemTTNejbS2UNKgZpJBVOSrruDPqPiGAC8e/Hk7Xf9aKPeYVtOH3oc1LiWj6Gizbijp0Dbo/4d+dSuDkhqkRZdze/frP47pbQesd6sy8jY9UtiWqz70+u6aI3tHa/G+PrjNf27dmhMb4uCfu3ZKYhO75ek8alTQ/LOSuilFkS15mMfEbjHzOGjs1pPu+fflzhxsVXibJTdPhH7DpXBU9jyYj8iFwHVwWmV2DbYP93zurPXoHzefMwD2YInNUOu431DK3DUMPXHs8Xn2NcffsoNfOwvTN14NBypsmOcessd+V6N8CPzqUMu802Yyd2/+Fm9zeWhkbWWUTWLtTV1XRq51jeCJLGItbN7U3Y4/oNnKnQjYaqrXhYQx/XaB71MP1UrHskkjWZns71y5SDb8zs44uUJo3oQd9SKZ9SJbTEzuR7NmbawJX0Y3OyptB4ytGiWGh8y7IiqeKS8uNlmfFPy4tDkXFOjXVUHCbRTmz835ehCqvpvfGZb8v40cHR+ItHEkxcPZtr3z9tY4c6R8+1U4eG79PcDnZ37IamT1e6aQtuET74JzXeHurQnrw3vd+kIvAhdIDpMhdPuBpd2YlvLPOq/NosFyAHW98VJ0KBhH1ZLAW3Wi36JPpR0/P+GHmf47jxD6Ng7ElxGnS7Qdg//0rkN3gCwtjrUSyOAAAAAElFTkSuQmCC", "122:198"],
+  ["data:image/png;base64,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", "122:198"],
+  ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHoAAADGBAMAAADvf4nZAAAAG1BMVEUAAACKWnWKWnWKWnWKWnVrRlxNMkQuHisPChK9ouw6AAAACXRSTlMAQIC///////8trPVxAAACLElEQVR42u2aXVLCMBRGg7AAZFgAYBeAyAKEfhUXwCgLQGEBjHYBYLNsJ00rqfQn93bUB+/33DNJTm6SPlyl2uTqn9JOrn1Twg7m8E04/sZ2AlAyK9I0GLh14SGomTriQU+/OO/o1TMva/P5ojD0s/ZOsnUHD2iw1np7HrwD4IEE62QNhJbuAtjTaH0CMMonThxaa73Op84YWusjsMyMR2RYJwCyZdMnnk59ZKt0w6APtloDzrJT6/dKqTkQM+gPK30OMGCjbZluWPT7tLa1ytuwMx39Cd3eGnPHsv3m19qidZ33gBWD3tozxjvf5oT2s0txz1Ee5vfaiqM8vZnMwuln9JTfildglPrh6yE0b8mGpzx7DrBjKVe2WIGn3XtNqpTng9fmoUq514/Hqkp5+ow2/TBtKpX74PtK5Ra/qaXjauUZP5hU5PIYucqbfmUblNen26C8PsMm5bUJGpXXZe6hvDIdUS7KRbkoF+WiXJSLclEuykW5KBflolyUi3JRLspFuSgX5aJclItyUS7KRbkoP6fXSvmwlfIS2l+52e6YrbyEJigvoQnKS2iC8hJrBOUlR4yg3FTLI1v5ZaVSlF+26RwJytMWwPibtKk/HRS1JSAoT6VHxVrxl2bbdPYlTY3+F1tUaKicUuih0zBqVg0K7Darmk5Q2sSzPpunWCdv62IHrf/gXyEOXWwQDvtU2u0RGpFhp8lnrBjJmnzCkeLlenI3G6sfTrvu9U+nZ59JxlcgsQAAAABJRU5ErkJggg==", "122:198"],
+  ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHoAAADGBAMAAADvf4nZAAAAG1BMVEUAAACKWnWKWnWKWnWKWnVrRlxNMkQuHisPChK9ouw6AAAACXRSTlMAQIC///////8trPVxAAAFSUlEQVR42uVa63niOhDlVQCwFACJCyCBAi5Yhi3ASSgACAVwEwoAW2Xfzw/A9pyRRmizf65+hhzmKc2ZYVotn9P5n6LNZzAYPIp8mqnszJ76ztj2XN3PqyN+qGonnLgIDlTzvD6m9fUs+67gt/1+/3aDy9Cl2u8nXZzvXfGHFzk4Ouj7+Yql8F+FYF07aSF+bM3c/N8+dfP8mwfO5rncYx9aY/jCDO5yYK23dt0z0SsI1mlsC1vmsuikGbhFeJ4nB82di1n4SCm11vzJTJ+yojPVTgZ0kkXN5HCT6EL4mHd4dDKiEz7mWZpttLYK73M+iyzgXPiUU3xtQ2fCl5ziByv6wqgeCBQvEu4fHOyNHZ2pHuJgnwToBKo+Yi9X48TI63OZ4lofQcK0hYrnqocgXpEInHu9T81ey9CZ16c02hshGhguNjtPt/BRs5HhPbnZecTHTadtxOhj020BvF9fcb0a3g1fNDPthIsP+NakeceR0y5l2T8At4WNPF0h5+SHfqKUagRsjfWGwuN6yLpK/UaiwxkUvq2HDAQsKYpWXtpO5pCBgB3LjEKv/Ln+tgX0++NrUAOqelIP+FwpNpm7NJoEHdFgL9nrl9bThX79+f719Opb0ZWg9Gg468lGHVNJiC5NpRoaJGolGTvoUxs6rHwaUc1MaV7zC4/+Ax2VRTbNpe1fk23xGvS5Hzo0fBpb4h3LswXnuTRTAbry+Izc71jlhs7Js9VA03y484u29XWg6OySTYbPs9fJyPoygVdxW+lg1+YyOKIv8rmCPphf5B59s9M7OLIUcBDSiuroo379mqwQIS3OSZvSHD4+Wu/2nyedfu0+QAUOm4RLTFua4WaYh4GpLgSshznnZnswAuVfTlS7Um4PiEdxFRzMVrQ1kBp+oS1ZIDf8SHsqB8Nj2ge7dRakIiip4RfUiQZShr5FrWRPqHoK2/+OUPUL10mK0VPkNXEfukQtsNjnRPVAnC0pnXtIe/cyU8PHevfrHRs3r5jT/V48Euw78X8k0XC6BS5taJ7qi0cuGLpmHSfFmz10z03xxvMSuPTP5GlzNLtuuKvZ9bet55JoxPDApYgRw3Ed2b1/ZvcGlv+K4biG5e13VMz9N5pv/xFpqVIm6NOb2xBhqpE9NBO/0SbQKVYIE0ObjlenA6LYEA0sv7EPQFIzq8P28HmmZk+TAbL8RlUBQb7U7v8vkMnXiQ1ievWJbRtMea8hAwFLG9UGTZjLkIGAJXSYg6YafRywIxhibXDIADcndA7MLM/F/4BwkzrXhU0TRqekUIGLdCnShSZLQkeelEOz6AvlNZRDJze0beqIuslSQTgXGFNq8VuO7kunA3NzZ29Bq59Hs7MF21zAhPadt/hq7uO1uSfaL1t8MtXvlnjfUI/Xwe9l8nsV/V5kv2rgV4n8qqBfBfar/izzqAabZx4c61lWli941sMyrpf7tgrPuHi2F04GT3ML2/NjmgaWy3G96kXCDHtrYKnV1gKz+/T6+9i7md1znUVB0T8tnQXb1aTf+2/7xMaro/Ls5vw6Sb8u1q+D9uze/SYHflMLv4mJ57TGb1LkN6XynJD5Tec8J4MdmfD8xenjjbuNKFMWzCZVJHE4XmiSCD+yy1QdJdrEYnapcuErq8teTBtoH+Z7zW+g5TE3wPP3fWrZ0DyYwEvbwiHjucS+Lhmw8ESyqhkwm5Y70ZZpuZy6qotPYuGKaqesuxXx5YaofcmzAldv5a9r1+3YULRbO1TwhGNZf9fx2epttVrPBOyykNwUv3Rdph7ObtjZ5JH+dpD/itxv/dTx67//A4PQhxCh1koOAAAAAElFTkSuQmCC", "122:198"],
+  ["data:image/png;base64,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", "122:198"],
+  ["data:image/png;base64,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", "240:198"]
+];
+
+// src/ui/brand.js
+var scrimDown = () => SCRIM_DOWN;
+var scrimTop = () => SCRIM_TOP;
+var scrimRight = () => SCRIM_RIGHT;
+var numberArt = (n) => {
+  const a = NUMBERS[Math.trunc(Number(n)) - 1];
+  return a ? { url: a[0], aspect: a[1] } : null;
+};
 
 // src/ui/shell.js
 var PILL_TOP = 8;
@@ -359,12 +498,29 @@ var sp = (n) => {
 };
 var SECTIONS = [
   { id: "home", label: "Inicio", labelEn: "Home" },
-  { id: "kind.s", label: "Series", labelEn: "Series" }
+  { id: "kind.m", label: "Pel\xEDculas", labelEn: "Movies" },
+  { id: "kind.s", label: "Series", labelEn: "Series" },
+  { id: "explore", label: "Explorar", labelEn: "Explore" },
+  { id: "seen", label: "Seguir viendo", labelEn: "Continue watching" }
 ];
+var NAV_RE = /^nav\.(home|explore|menu|seen|kind\.[ms])$/;
+var navSection = (name) => {
+  const m = typeof name === "string" ? NAV_RE.exec(name) : null;
+  return m ? m[1] : null;
+};
+var isSection = (id) => id === "menu" || id !== "explore" && SECTIONS.some((s) => s.id === id);
+var searchGo = (c) => {
+  let ready = true;
+  try {
+    ready = status().ready;
+  } catch {
+  }
+  if (!ready) return "searchWait";
+  return c.searchHere ? { go: { search: { q: "" } } } : { go: { searchScreen: true } };
+};
 var twin = (es, en, k = "labelText") => ({ [k]: es, [k + "En"]: en });
-var mark = () => ({ type: "Text", key: "wordmark", style: "h5", bold: true, color: "primary", text: "KAWAII", textEn: "KAWAII" });
+var mark = (h) => ({ type: "Text", key: "wordmark", style: h > 24 ? "h4" : "h5", bold: true, color: "primary", text: "KAWAII", textEn: "KAWAII" });
 var iconButton = (key, icon, es, en, onPressed) => ({ type: "IconButton", key, icon, ...twin(es, en), ...twin(es, en, "tooltip"), onPressed });
-var refreshButton = () => iconButton("refreshButton", "refresh", "Recargar", "Reload", "refreshCatalog");
 function pill(top, left) {
   return {
     type: "Row",
@@ -378,7 +534,7 @@ function pill(top, left) {
     onTap: "nav.menu",
     ...twin("Men\xFA", "Menu", "tooltip"),
     positioned: { top, left },
-    children: [mark(), { type: "Icon", key: "pillChevron", name: "expand_more" }]
+    children: [mark(24), { type: "Icon", key: "pillChevron", name: "expand_more" }]
   };
 }
 function searchHolder(top, right, SEARCH) {
@@ -393,46 +549,51 @@ function searchHolder(top, right, SEARCH) {
     children: [iconButton("searchButton", "search", "Buscar", "Search", SEARCH)]
   };
 }
-function tvNav(section2) {
-  const s = (id) => SECTIONS.find((x) => x.id === id) || { label: id, labelEn: id };
+var refreshButton = () => iconButton("refreshButton", "refresh", "Recargar", "Reload", "refreshCatalog");
+function refreshHolder(top, right) {
+  return {
+    type: "Stack",
+    key: "refreshHolder",
+    w: PILL_H,
+    h: PILL_H,
+    radius: "full",
+    background: "surface",
+    positioned: { top, right },
+    children: [refreshButton()]
+  };
+}
+function tvNav(section2, SEARCH) {
+  const s = (id) => SECTIONS.find((x) => x.id === id);
   const tab = (id) => ({ value: id, ...twin(s(id).label, s(id).labelEn, "label") });
-  const tabs = SECTIONS.map((sec) => tab(sec.id));
+  const tabs = ["home", "kind.m", "kind.s", "explore"].map(tab).concat({ value: "menu", label: "M\xE1s", labelEn: "More" });
   const value = tabs.some((t) => t.value === section2) ? { value: section2 } : {};
   return { type: "Row", key: "tvNav", gap: 8, crossAxisAlignment: "center", children: [
-    { ...mark(), key: "tvWordmark" },
+    { ...mark(32), key: "tvWordmark" },
     { type: "tabs", key: "tvTabs", flex: 1, divider: false, onChange: "nav", tabs, ...value },
-    iconButton("nav-search", "search", "Buscar", "Search", { go: { searchScreen: true } }),
-    refreshButton()
+    iconButton("nav-search", "search", "Buscar", "Search", SEARCH),
+    iconButton("nav-refresh", "refresh", "Recargar", "Reload", "refreshCatalog")
   ] };
 }
 function shell(ctx, { section: section2 = "home", body, root = {}, inset = true, back = [], leading } = {}) {
   const c = caps(ctx);
+  const SEARCH = searchGo(c);
   const tv = ctx && ctx.device === "tv";
   const nodes = Array.isArray(body) ? body : [body];
   const { insets } = c;
   const top = insets.top + PILL_TOP;
   const fill = { top: 0, left: 0, right: 0, bottom: 0 };
-  const SEARCH = { go: { searchScreen: true } };
   if (c.immersive || tv && !inset) {
     const head = tv ? PILL_TOP + 56 : top + PILL_H + PILL_TOP;
-    const content = inset ? [{ type: "Column", key: "kawaiiBody", positioned: fill, children: [
-      { type: "Spacer", key: "kawaiiTop", h: snap(head) },
-      { type: "Column", key: "kawaiiContent", flex: 1, padding: { start: sp(insets.left), end: sp(insets.right), bottom: sp(insets.bottom) }, children: nodes }
+    const content = inset ? [{ type: "Column", key: "cineBody", positioned: fill, children: [
+      { type: "Spacer", key: "cineTop", h: snap(head) },
+      { type: "Column", key: "cineContent", flex: 1, padding: { start: sp(insets.left), end: sp(insets.right), bottom: sp(insets.bottom) }, children: nodes }
     ] }] : nodes;
-    const floating = tv ? [{ ...tvNav(section2), positioned: { top: PILL_TOP + insets.top, left: 48 + insets.left, right: TV_RIGHT + insets.right } }] : [pill(top, insets.left + 12), searchHolder(top, insets.right + SEARCH_RIGHT, SEARCH)];
-    return {
-      type: "Scaffold",
-      ...c.immersive ? { immersive: true } : {},
-      ...root,
-      body: { type: "Stack", key: "kawaii", children: [...back, ...content, ...floating] }
-    };
+    const floating = tv ? [{ ...tvNav(section2, SEARCH), positioned: { top: PILL_TOP + insets.top, left: 48 + insets.left, right: TV_RIGHT + insets.right } }] : [pill(top, insets.left + 12), refreshHolder(top, insets.right + SEARCH_RIGHT + PILL_H + 8), searchHolder(top, insets.right + SEARCH_RIGHT, SEARCH)];
+    const topScrim = tv ? [{ type: "Image", key: "tvScrimTop", url: scrimTop(), fit: "cover", alt: "", altEn: "", h: snap(140 + insets.top), positioned: { top: 0, left: 0, right: 0, height: snap(140 + insets.top) } }] : [];
+    return { type: "Scaffold", ...c.immersive ? { immersive: true } : {}, ...root, body: { type: "Stack", key: "cine", children: [...back, ...topScrim, ...content, ...floating] } };
   }
   if (tv) {
-    return {
-      type: "Scaffold",
-      ...root,
-      body: { type: "Column", key: "kawaii", children: [tvNav(section2), { type: "Column", key: "kawaiiContent", flex: 1, children: nodes }] }
-    };
+    return { type: "Scaffold", ...root, body: { type: "Column", key: "cine", children: [tvNav(section2, SEARCH), { type: "Column", key: "cineContent", flex: 1, children: nodes }] } };
   }
   const appBar = {
     type: "AppBar",
@@ -440,27 +601,239 @@ function shell(ctx, { section: section2 = "home", body, root = {}, inset = true,
     dense: true,
     divider: false,
     leading: { type: "IconButton", key: "close", icon: "arrow_back", ...twin("Atr\xE1s", "Back"), onPressed: leading || root.onBack || { go: { close: true } } },
-    title: mark(),
-    actions: [refreshButton(), iconButton("searchButton", "search", "Buscar", "Search", SEARCH)]
+    title: mark(32),
+    actions: [
+      iconButton("menuButton", "list", "Men\xFA", "Menu", "nav.menu"),
+      refreshButton(),
+      iconButton("searchButton", "search", "Buscar", "Search", SEARCH),
+      iconButton("settingsButton", "settings", "Ajustes", "Settings", "openSettings")
+    ]
   };
-  return { type: "Scaffold", ...root, appBar, body: { type: "Column", key: "kawaii", children: nodes } };
+  return { type: "Scaffold", ...root, appBar, body: { type: "Column", key: "cine", children: nodes } };
 }
 
+// src/genres.js
+var NAMES = Object.fromEntries(GENRES.map(([slug2, es, en]) => [slug2, [es, en]]));
+function nameOf(slug2, es = true) {
+  const n = NAMES[slug2];
+  if (n) return n[es ? 0 : 1];
+  const s = String(slug2 || "").replace(/-/g, " ");
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+// src/ui/hero.js
+var langsOf = (l) => ["L", "E", "S"].filter((c) => typeof l === "string" && l.includes(c)).join("");
+var MAX_HERO = 5;
+var HERO_H = 480;
+var KIND_ROW = { m: "sec.m.trend", s: "sec.s.trend" };
+var KIND_NAME = { movie: ["Pel\xEDcula", "Movie"], series: ["Serie", "Series"] };
+var LANG_NAME = { L: ["Latino", "Latin Spanish"], E: ["Castellano", "Castilian"], S: ["Subtitulado", "Subtitled"] };
+function langLine(l, es = true) {
+  return [...langsOf(l)].map((c) => LANG_NAME[c][es ? 0 : 1]).join(" \xB7 ");
+}
+function lineOf(data, c) {
+  const [kes, ken] = KIND_NAME[c.kind] || KIND_NAME.movie;
+  const g = data && data.genre && data.genre[c.id] ? data.genre[c.id] : 0;
+  const l = data && data.lang ? data.lang[c.id] : "";
+  return {
+    g,
+    sub: [kes, c.year, g ? nameOf(g, true) : null].filter(Boolean).join(" \xB7 "),
+    subEn: [ken, c.year, g ? nameOf(g, false) : null].filter(Boolean).join(" \xB7 "),
+    langs: langLine(l, true),
+    langsEn: langLine(l, false)
+  };
+}
+function trendRowOf(data, kind) {
+  const rows = data && Array.isArray(data.rows) ? data.rows : [];
+  const want = kind === "m" ? "movie" : kind === "s" ? "series" : null;
+  for (const id of [KIND_ROW[kind], "home.1"]) {
+    const row = id && rows.find((r) => r.id === id);
+    if (row && row.items.some((c) => !want || c.kind === want)) return id;
+  }
+  return null;
+}
+function trendingOf(data, kind) {
+  const rows = data && Array.isArray(data.rows) ? data.rows : [];
+  const want = kind === "m" ? "movie" : kind === "s" ? "series" : null;
+  for (const id of [KIND_ROW[kind], "home.1"]) {
+    const row = id && rows.find((r) => r.id === id);
+    const items = row ? row.items.filter((c) => !want || c.kind === want) : [];
+    if (items.length) return items;
+  }
+  return [];
+}
+function historySlides(data, kind) {
+  if (!data || data.noMoods || !Array.isArray(data.rows)) return [];
+  const seen = data.rows.find((r) => r.id === "seen");
+  const want = kind === "m" ? "movie" : kind === "s" ? "series" : null;
+  return seen ? seen.items.filter((c) => c && c.backdrop && (!want || c.kind === want)).slice(0, MAX_HERO) : [];
+}
+function heroSlides(data, kind) {
+  const hist = historySlides(data, kind);
+  if (hist.length) {
+    return hist.map((c) => {
+      const l = lineOf(data, c);
+      const ep = c.badges && c.badges[0] ? c.badges[0] : "";
+      return {
+        id: c.id,
+        ref: c.ref,
+        kind: c.kind,
+        title: c.title,
+        backdrop: c.backdrop,
+        logo: data.logo ? data.logo[c.id] : void 0,
+        ...l,
+        sub: [l.sub, ep].filter(Boolean).join(" \xB7 "),
+        subEn: [l.subEn, ep].filter(Boolean).join(" \xB7 "),
+        tag: "SIGUE VIENDO",
+        tagEn: "CONTINUE"
+      };
+    });
+  }
+  const want = kind === "m" ? "movie" : kind === "s" ? "series" : null;
+  const withPic = (l) => l.filter((c) => c && c.backdrop);
+  let list = withPic(trendingOf(data, kind));
+  let curated = list.length > 0;
+  const popular = curated && trendRowOf(data, kind) !== "home.1";
+  if (!curated) list = withPic((data && Array.isArray(data.fresh) ? data.fresh : []).filter((c) => !want || c.kind === want));
+  return list.slice(0, MAX_HERO).map((c, i) => {
+    return {
+      id: c.id,
+      ref: c.ref,
+      kind: c.kind,
+      title: c.title,
+      backdrop: c.backdrop,
+      logo: data && data.logo ? data.logo[c.id] : void 0,
+      ...lineOf(data, c),
+      tag: curated ? `${popular ? "POPULAR" : "TENDENCIA"} #${i + 1}` : "NUEVO",
+      tagEn: curated ? `${popular ? "POPULAR" : "TRENDING"} #${i + 1}` : "NEW"
+    };
+  });
+}
+var twin2 = (es, en, k = "text") => ({ [k]: es, [k + "En"]: en });
+var titleGo = (s) => ({ ref: s.ref, kind: s.kind, id: s.id, title: s.title });
+function watchAction(s) {
+  return { go: { play: titleGo(s) } };
+}
+var FILL = { top: 0, left: 0, right: 0, bottom: 0 };
+function slide(s, c) {
+  const pad = (side) => 20 + c.insets[side];
+  return { type: "Stack", key: "slide-" + s.id, h: HERO_H, onTap: { go: { title: titleGo(s) } }, children: [
+    { type: "Image", key: "slideImage-" + s.id, url: s.backdrop, fit: "cover", h: HERO_H, alt: s.title, altEn: s.title, positioned: FILL },
+    { type: "Image", key: "scrim-" + s.id, url: scrimDown(), fit: "cover", h: 240, alt: "", altEn: "", positioned: { left: 0, right: 0, bottom: 0, height: 240 } },
+    { type: "Column", key: "slideText-" + s.id, gap: 12, positioned: { left: pad("left"), right: pad("right"), bottom: 16 }, children: [
+      { type: "Row", key: "slideTagBox-" + s.id, alignSelf: "start", padding: { x: 8, y: 4 }, radius: "small", background: "primary", children: [
+        { type: "Text", key: "slideTag-" + s.id, style: "label", bold: true, ...twin2(s.tag, s.tagEn) }
+      ] },
+      s.logo ? { type: "Image", key: "slideLogo-" + s.id, url: s.logo, aspect: "3:1", fit: "contain", h: 96, alignSelf: "start", alt: s.title, altEn: s.title } : { type: "Text", key: "slideTitle-" + s.id, style: "h1", bold: true, maxLines: 2, text: s.title, textEn: s.title },
+      { type: "Text", key: "slideSub-" + s.id, style: "caption", color: "muted", maxLines: 1, text: s.sub, textEn: s.subEn },
+      ...s.langs ? [{ type: "Text", key: "slideLangs-" + s.id, style: "caption", color: "muted", maxLines: 1, text: s.langs, textEn: s.langsEn }] : [],
+      { type: "Row", key: "slideButtons-" + s.id, gap: 8, crossAxisAlignment: "center", children: [
+        { type: "ElevatedButton", key: "watch-" + s.id, flex: 1, icon: "play", ...twin2("Ver ahora", "Watch now", "labelText"), onPressed: watchAction(s) },
+        { type: "TextButton", key: "info-" + s.id, ...twin2("M\xE1s info", "More info", "labelText"), onPressed: { go: { title: titleGo(s) } } }
+      ] }
+    ] }
+  ] };
+}
+function heroView(ctx, slides) {
+  const c = caps(ctx);
+  const nodes = slides.map((s) => slide(s, c));
+  return nodes.length === 1 ? nodes[0] : { type: "PageView", key: "hero" + nodes.length, autoPlayMs: 6e3, h: HERO_H, children: nodes };
+}
+var heroSkeleton = () => ({ type: "Skeleton", key: "heroSkeleton", shape: "block", height: HERO_H });
+
 // src/ui/rows.js
+var TOP_N = 10;
+var MOODS = [
+  ["accion", "Adrenalina", "Adrenaline"],
+  ["comedia", "Para re\xEDr", "To laugh"],
+  ["romance", "Romance", "Romance"],
+  ["isekai", "Isekai", "Isekai"],
+  ["fantasia", "Fantas\xEDa", "Fantasy"],
+  ["misterio", "Misterio", "Mystery"]
+];
+var MOOD_ROLES = ["primaryContainer", "surfaceVariant", "primaryContainer", "surfaceVariant", "primaryContainer", "surfaceVariant"];
+var twin3 = (es, en, k = "text") => ({ [k]: es, [k + "En"]: en });
 var slug = (id) => String(id).replace(/[^A-Za-z0-9_-]/g, "_");
+var heading = (key, es, en) => ({ type: "Text", key, style: "h5", bold: true, ...twin3(es, en) });
+function top10(data, kind) {
+  const items = trendingOf(data, kind);
+  return items.length >= TOP_N ? items.slice(0, TOP_N) : [];
+}
+var moodTiles = () => MOODS.map(([code, label, labelEn]) => ({ label, labelEn, code }));
 var railItems = (items, wide = false) => {
   const all = wide && items.every((i) => i.backdrop);
   return items.map((i) => all || !i.backdrop ? i : (({ backdrop, ...rest }) => rest)(i));
 };
-function railNode(row, { wide = false } = {}) {
+function railNode(row, { wide = false, focus } = {}) {
   const items = railItems(row.items, wide);
   const key = "rail-" + slug(row.id);
   const titleEn = row.titleEn || row.title;
-  return { type: "titleRail", key, title: row.title, titleEn, ...row.ref ? { ref: row.ref } : {}, items };
+  if (!focus) return { type: "titleRail", key, title: row.title, titleEn, ...row.ref ? { ref: row.ref } : {}, items };
+  return { type: "Column", key, gap: 8, children: [
+    { type: "Row", key: key + "-head", gap: 8, crossAxisAlignment: "center", children: [
+      { type: "Text", key: key + "-title", style: "h5", bold: true, flex: 1, ...twin3(row.title, titleEn) },
+      ...row.ref ? [{ type: "TextButton", key: key + "-more", ...twin3("Ver todo", "See all", "labelText"), onPressed: { go: { browse: { ref: row.ref, title: row.title, titleEn } } } }] : []
+    ] },
+    { type: "SingleChildScrollView", key: key + "-row", direction: "horizontal", gap: 12, children: items.map((it, i) => ({
+      type: "titleCard",
+      key: `${key}-${it.id}`,
+      item: it,
+      size: wide ? "large" : "medium",
+      focusData: focus(row.items[i])
+    })) }
+  ] };
 }
-function homeRows2(data) {
-  if (!data || !Array.isArray(data.rows)) return [];
-  return data.rows.filter((r) => r.items && r.items.length > 0).map((r) => railNode(r));
+var titleGo2 = (c) => ({ ref: c.ref, kind: c.kind, id: c.id, title: c.title });
+function top10Node(items, { h = 160, focus, week = true } = {}) {
+  const numH = snap(h * 0.75);
+  const posterW = Math.round(h * 2 / 3);
+  const cell = (c, i) => {
+    const art = numberArt(i + 1);
+    const numW = art ? Math.round(numH * art.aspect.split(":")[0] / art.aspect.split(":")[1]) : numH;
+    const lap = Math.round(numW * 0.45);
+    const num = art ? { type: "Image", key: "topN-" + c.id, url: art.url, aspect: art.aspect, fit: "contain", h: numH, w: snap(numW), alt: String(i + 1), altEn: String(i + 1), positioned: { left: 0, bottom: 0 } } : { type: "Text", key: "topN-" + c.id, style: "hero", bold: true, color: "muted", text: String(i + 1), textEn: String(i + 1), positioned: { left: 0, bottom: 0 } };
+    const poster = c.poster || c.backdrop ? [{ type: "Image", key: "topPoster-" + c.id, url: c.poster || c.backdrop, aspect: "2:3", fit: "cover", h, w: snap(posterW), radius: "medium", alt: c.title, altEn: c.title, positioned: { left: numW - lap, top: 0 } }] : [];
+    return { type: "Stack", key: "top-" + c.id, w: snap(numW - lap + posterW), h, onTap: { go: { title: titleGo2(c) } }, ...focus ? { focusData: focus(c) } : {}, children: [...poster, num] };
+  };
+  return { type: "Column", key: "top10", gap: 8, children: [
+    week ? heading("top10Title", "Top 10 de la semana", "This week's Top 10") : heading("top10Title", "Los 10 m\xE1s vistos", "The 10 most watched"),
+    { type: "SingleChildScrollView", key: "top10Row", direction: "horizontal", gap: 16, children: items.map(cell) }
+  ] };
+}
+function moodsNode({ row = false } = {}) {
+  const tile = (m, i) => ({
+    type: "Column",
+    key: "mood-" + m.code,
+    ...row ? { w: 160 } : { fill: true },
+    h: 80,
+    radius: "medium",
+    background: MOOD_ROLES[i % MOOD_ROLES.length],
+    align: "center",
+    justify: "center",
+    onTap: { go: { browse: { ref: "browse:genre:" + m.code, title: nameOf(m.code, true), titleEn: nameOf(m.code, false) } } },
+    children: [{ type: "Text", key: "moodLabel-" + m.code, style: "h5", bold: true, textAlign: "center", ...twin3(m.label, m.labelEn) }]
+  });
+  return { type: "Column", key: "moods", gap: 8, children: [
+    heading("moodsTitle", "\xBFQu\xE9 te provoca?", "What are you in the mood for?"),
+    row ? { type: "SingleChildScrollView", key: "moodsRow", direction: "horizontal", gap: 8, children: moodTiles().map(tile) } : { type: "GridView", key: "moodsGrid", columns: 2, gap: 8, children: moodTiles().map(tile) }
+  ] };
+}
+function homeRows2(data, kind, { focus, topH, moodsRow = false, keepSeen = false } = {}) {
+  const rows = data && Array.isArray(data.rows) ? data.rows : [];
+  const by = (id) => rows.find((r) => r.id === id);
+  const out = [];
+  const seen = by("seen");
+  if (seen && seen.items.length && (keepSeen || !historySlides(data, kind).length)) out.push(railNode(seen, { wide: true, focus }));
+  const top = top10(data, kind);
+  if (top.length) out.push(top10Node(top, { ...topH ? { h: topH } : {}, focus, week: trendRowOf(data, kind) === "home.1" }));
+  const news = by("home.4");
+  if (news && news.items.length) out.push(railNode(news, { focus }));
+  if (!(data && data.noMoods)) out.push(moodsNode({ row: moodsRow }));
+  const premieres = by("home.5");
+  if (premieres && premieres.items.length) out.push(railNode(premieres, { focus }));
+  const used = /* @__PURE__ */ new Set(["seen", "home.1", "home.4", "home.5"]);
+  for (const r of rows) if (!used.has(r.id) && !/^(home|sec)\./.test(r.id) && r.items.length) out.push(railNode(r, { focus }));
+  return out;
 }
 
 // src/ui/home.js
@@ -472,42 +845,345 @@ var gen = (state) => {
   return Number.isFinite(n) && n > 0 ? n : 0;
 };
 var homeTickEvent = (state) => gen(state) > 0 ? `${HOME_TICK}.${gen(state)}` : HOME_TICK;
+var isHomeTick = (name) => /^homeTick(\.\d+)?$/.test(String(name));
+var nextHomeGen = (state) => gen(state) + 1;
 var loadRoot = (state, waiting = false) => state && state.homeLoad || waiting ? { every: { ms: LOAD_MS, event: homeTickEvent(state) } } : {};
-var sectionRoot = (state, section2, waiting = false) => ({ ...loadRoot(state, waiting), ...section2 === "home" ? {} : { onBack: "nav.home" } });
 var railSkeleton = (n) => ({ type: "Column", key: "skel" + n, gap: 8, children: [
   { type: "Skeleton", key: `skelT${n}`, shape: "line", width: 120 },
   { type: "Row", key: `skelR${n}`, gap: 12, children: [1, 2, 3].map((i) => ({ type: "Skeleton", key: `sk${n}c${i}`, shape: "card", flex: 1 })) }
 ] });
-function homeView(ctx, data, { section: section2 = "home" } = {}) {
+var sectionRoot = (state, section2, waiting = false) => ({ ...loadRoot(state, waiting), ...section2 === "home" ? {} : { onBack: "nav.home" } });
+var pctOf = (v) => Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+var importingRows = (state) => state && state.importing ? [{
+  type: "Text",
+  key: "importing",
+  style: "caption",
+  color: "muted",
+  text: `Importando cat\xE1logo\u2026 ${pctOf(state.importPct)} %`,
+  textEn: `Importing catalog\u2026 ${pctOf(state.importPct)} %`
+}] : state && state.updating ? [{ type: "Text", key: "updating", style: "caption", color: "muted", text: "Actualizando cat\xE1logo\u2026", textEn: "Updating catalog\u2026" }] : [];
+function homeView(ctx, data, { section: section2 = "home", kind } = {}) {
   const c = caps(ctx);
   const state = ctx && ctx.state || {};
   const side = { top: 0, bottom: 0, start: sp(16 + c.insets.left), end: sp(16 + c.insets.right) };
+  const slides = data ? heroSlides(data, kind) : [];
   const failed = !data && state.homeFailed === true;
-  const rows = data ? homeRows2(data) : failed ? [{
+  const head = slides.length ? heroView(ctx, slides) : data || failed ? { type: "Spacer", key: "heroGap", h: snap(c.insets.top + 56) } : heroSkeleton();
+  const rows = [...importingRows(state), ...data ? homeRows2(data, kind) : failed ? [{
     type: "MaterialBanner",
     key: "loadFailed",
     role: "error",
-    text: "No se pudo cargar el cat\xE1logo.",
-    textEn: "Could not load the catalog.",
+    text: "No pudimos cargar el cat\xE1logo.",
+    textEn: "We could not load the catalog.",
     action: { label: "Reintentar", labelEn: "Retry", onTap: HOME_RETRY }
-  }] : [railSkeleton(1), railSkeleton(2)];
-  const body = { type: "SingleChildScrollView", key: "home-scroll", flex: 1, children: [
-    { type: "Spacer", key: "homeTop", h: snap(c.insets.top + 16) },
+  }] : [railSkeleton(1), railSkeleton(2)]];
+  const body = { type: "SingleChildScrollView", key: "home-scroll", ...c.immersive || ctx && ctx.device === "tv" ? { positioned: { top: 0, left: 0, right: 0, bottom: 0 } } : { flex: 1 }, children: [
+    head,
     { type: "Column", key: "homeRows", gap: 24, padding: side, crossAxisAlignment: "stretch", children: rows },
     { type: "Spacer", key: "homeEnd", h: snap(c.insets.bottom + 16) }
   ] };
-  return shell(ctx, { section: section2, body, root: sectionRoot(state, section2, !data && !failed) });
+  return shell(ctx, { section: section2, body, root: sectionRoot(state, section2, !data && !failed), inset: false });
+}
+
+// src/ui/tv.js
+var INFO_H = 240;
+var NAV_CLEAR = 64;
+var POSTER_H = 160;
+var FILL2 = { top: 0, left: 0, right: 0, bottom: 0 };
+function focusDataOf(data, card2, withLogo = false) {
+  const l = lineOf(data, card2);
+  return {
+    ...card2.backdrop ? { backdrop: card2.backdrop } : {},
+    title: card2.title,
+    titleEn: card2.title,
+    subtitle: [l.sub, l.langs].filter(Boolean).join(" \xB7 "),
+    subtitleEn: [l.subEn, l.langsEn].filter(Boolean).join(" \xB7 "),
+    ref: card2.ref,
+    kind: card2.kind,
+    id: card2.id,
+    ...withLogo && data && data.logo && data.logo[card2.id] ? { logo: data.logo[card2.id] } : {}
+    // the title's logo (caps focusLogo)
+  };
+}
+function tvHomeView(ctx, data, { section: section2 = "home", kind } = {}) {
+  if (!data) return homeView(ctx, data, { section: section2, kind });
+  const c = caps(ctx);
+  const fd = c.focusDetails;
+  const side = sp(48 + c.insets.left);
+  const slides = heroSlides(data, kind);
+  let first = null;
+  let firstBackdrop = "";
+  const fl = fd && c.focusLogo;
+  let firstLogo = "";
+  const focus = (card2) => {
+    const f = focusDataOf(data, card2, fl);
+    if (!first) first = { card: card2, f };
+    if (!firstBackdrop && f.backdrop) firstBackdrop = f.backdrop;
+    if (!firstLogo && f.logo) firstLogo = f.logo;
+    return f;
+  };
+  const rows = homeRows2(data, kind, { topH: POSTER_H, moodsRow: true, keepSeen: true, ...fd ? { focus } : {} });
+  const lead = fd && first ? { title: first.f.title, sub: first.f.subtitle, subEn: first.f.subtitleEn, backdrop: first.f.backdrop, slide: first.card } : slides[0] ? { title: slides[0].title, sub: [slides[0].sub, slides[0].langs].filter(Boolean).join(" \xB7 "), subEn: [slides[0].subEn, slides[0].langsEn].filter(Boolean).join(" \xB7 "), backdrop: slides[0].backdrop, slide: slides[0] } : null;
+  const slot = (name) => fd ? { focusSlot: name } : {};
+  const backdrop = lead && (lead.backdrop || (fd ? firstBackdrop || (slides.find((s) => s.backdrop) || {}).backdrop : "")) || "";
+  const back = [
+    ...lead && backdrop ? [{ type: "Image", key: "tvBackdrop", url: backdrop, fit: "cover", alt: lead.title, altEn: lead.title, positioned: FILL2, ...slot("backdrop") }] : [],
+    { type: "Image", key: "tvScrimRight", url: scrimRight(), fit: "cover", alt: "", altEn: "", positioned: FILL2 },
+    { type: "Image", key: "tvScrimDown", url: scrimDown(), fit: "cover", h: 320, alt: "", altEn: "", positioned: { left: 0, right: 0, bottom: 0, height: 320 } }
+  ];
+  const info = { type: "Column", key: "tvHead", padding: { top: 0, bottom: 0, start: side, end: 0 }, positioned: { top: 0, left: 0, right: 0, height: INFO_H }, children: [
+    { type: "Spacer", key: "tvHeadTop", h: NAV_CLEAR },
+    ...lead ? [{ type: "Column", key: "tvHeadText", w: 560, gap: 8, children: [
+      // the title's logo where no slot drives the title (Kino's title slot is text only)
+      // with focusLogo: a logo slot (Kino shows it and hides the title text while the focused title has one); the picture at first is the
+      // first card's logo, else the first any card has
+      ...fl && (first && first.f.logo || firstLogo) ? [{ type: "Image", key: "tvLogoSlot", url: first && first.f.logo || firstLogo, fit: "contain", w: 320, h: 120, alignSelf: "start", alt: lead.title, altEn: lead.title, focusSlot: "logo" }] : [],
+      !fd && lead.slide && lead.slide.logo ? { type: "Image", key: "tvLogo", url: lead.slide.logo, aspect: "3:1", fit: "contain", h: 120, alignSelf: "start", alt: lead.title, altEn: lead.title } : { type: "Text", key: "tvTitle", style: "h1", bold: true, maxLines: 1, text: lead.title, textEn: lead.title, ...slot("title") },
+      { type: "Text", key: "tvSub", style: "caption", color: "muted", maxLines: 2, text: lead.sub, textEn: lead.subEn, ...slot("subtitle") }
+    ] }] : []
+  ] };
+  const list = {
+    type: "SingleChildScrollView",
+    key: "tvRows",
+    gap: 24,
+    padding: { top: 0, bottom: 24, start: side, end: sp(16 + c.insets.right) },
+    positioned: { top: INFO_H, left: 0, right: 0, bottom: 0 },
+    children: [...importingRows(ctx && ctx.state), ...rows]
+  };
+  return shell(ctx, { section: section2, body: [info, list], back, root: sectionRoot(ctx && ctx.state, section2), inset: false });
+}
+
+// src/ui/section.js
+var MIN_ROW = 3;
+var KIND = { "kind.m": ["m", "movie"], "kind.s": ["s", "series"] };
+var twin4 = (es, en, k = "text") => ({ [k]: es, [k + "En"]: en });
+var tails = (data, prefix, as) => data.rows.filter((r) => r.id.startsWith(prefix) && r.items.length).map((r) => ({ ...r, id: as + r.id.slice(prefix.length) }));
+function sectionData(data, key) {
+  if (!data || !Array.isArray(data.rows)) return null;
+  if (key === "home") return data;
+  const k = KIND[key];
+  if (!k) return null;
+  const own = (id) => data.rows.find((r) => r.id === id && r.items.length);
+  const genres = tails(data, `sec.${k[0]}.genre.`, "genre.");
+  const news = own(`sec.${k[0]}.new`);
+  const kept = data.rows.filter((r) => !r.id.startsWith("sec.") && !(genres.length && r.id.startsWith("cat.")) && !(news && r.id === "home.4")).map((r) => ({ ...r, was: r.items.length, items: r.items.filter((c) => c.kind === k[1]) })).filter((r) => r.items.length > 0 && (r.items.length === r.was || r.items.length >= (/^(seen|home[.])/.test(r.id) ? 1 : MIN_ROW))).map(({ was, ...r }) => r);
+  const trend = own(`sec.${k[0]}.trend`);
+  const rows = [...trend ? [trend] : [], ...news ? [{ ...news, id: "home.4" }] : [], ...kept, ...genres];
+  const fresh = data.fresh.filter((c) => c.kind === k[1]);
+  return { ...data, rows, fresh: fresh.length ? fresh : (news ? news.items : []).filter((c) => c.backdrop) };
+}
+var emptyView = (ctx, section2) => shell(ctx, { section: section2, root: sectionRoot(ctx && ctx.state, section2), body: { type: "Column", key: "sectionEmpty", flex: 1, mainAxisAlignment: "center", crossAxisAlignment: "center", padding: 24, gap: 8, children: [
+  { type: "Text", key: "sectionEmptyText", style: "h5", textAlign: "center", ...twin4("Todav\xEDa no hay t\xEDtulos aqu\xED.", "No titles here yet.") },
+  { type: "Text", key: "sectionEmptyHint", style: "caption", color: "muted", textAlign: "center", ...twin4("Vuelve cuando termine de importarse el cat\xE1logo.", "Come back when the catalog has finished importing.") }
+] } });
+function sectionView(ctx, data, key) {
+  const d = sectionData(data, key);
+  const kind = KIND[key] ? KIND[key][0] : void 0;
+  const view = ctx && ctx.device === "tv" ? tvHomeView : homeView;
+  if (data && d && !d.rows.length && !d.fresh.length) return emptyView(ctx, key);
+  return view(ctx, d, { section: key, kind });
+}
+function seenView(ctx, data) {
+  const c = caps(ctx);
+  const state = ctx && ctx.state || {};
+  const row = data && Array.isArray(data.rows) ? data.rows.find((r) => r.id === "sec.seen") || data.rows.find((r) => r.id === "seen") : null;
+  const items = row ? row.items : [];
+  const tv = ctx && ctx.device === "tv";
+  const heading2 = { type: "Text", key: "seenTitle", style: "h4", bold: true, ...twin4("Seguir viendo", "Continue watching") };
+  const side = { top: 0, bottom: 0, start: sp(16 + c.insets.left), end: sp(16 + c.insets.right) };
+  const content = !data ? [{ type: "Skeleton", key: "seenSkeleton", shape: "block", height: 160 }] : !items.length ? [{ type: "Text", key: "seenEmpty", color: "muted", ...twin4("A\xFAn no has visto nada. Lo que reproduzcas aparece aqu\xED.", "You have not watched anything yet. What you play shows up here.") }] : [{ type: "titleGrid", key: "seenGrid", items, columns: tv ? 6 : 3, flex: 1, done: true }];
+  const body = { type: "Column", key: "seenPage", flex: 1, gap: 12, padding: side, children: [...importingRows(state), heading2, ...content] };
+  return shell(ctx, { section: "seen", body, root: sectionRoot(state, "seen", !data && state.homeFailed !== true) });
+}
+var CACHE_MAX = 24;
+var cache = /* @__PURE__ */ new Map();
+var dataVersion = (data) => data ? JSON.stringify([data.at, data.sha, data.seenAt]) : "none";
+var cacheKey = (ctx, section2, data) => JSON.stringify([section2, ctx && ctx.device || "phone", caps(ctx), dataVersion(data)]);
+function sectionTree(ctx, data, section2) {
+  if (section2 !== "home" && section2 !== "seen" && !KIND[section2]) section2 = "home";
+  const build = () => section2 === "home" ? (ctx && ctx.device) === "tv" ? tvHomeView(ctx, data) : homeView(ctx, data) : section2 === "seen" ? seenView(ctx, data) : sectionView(ctx, data, section2);
+  const state = ctx && ctx.state || {};
+  if (!data || state.homeLoad || state.importing || state.updating || state.homeFailed) return build();
+  const key = cacheKey(ctx, section2, data);
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const tree = build();
+  cache.set(key, tree);
+  if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+  return tree;
+}
+
+// src/ui/menu.js
+var ICONS = { home: "home", "kind.m": "movie", "kind.s": "tv", explore: "filter_list", seen: "bookmark" };
+var twin5 = (es, en, k = "text") => ({ [k]: es, [k + "En"]: en });
+var fromOf = (state) => state && typeof state.from === "string" && SECTIONS.some((s) => s.id === state.from && s.id !== "menu") ? state.from : "home";
+function menuView(ctx) {
+  const c = caps(ctx);
+  const from = fromOf(ctx && ctx.state);
+  const tile = (key, icon, es, en, onTap, here) => ({
+    type: "ListTile",
+    key,
+    leading: { type: "Icon", key: key + "-icon", name: icon },
+    ...twin5(es, en, "title"),
+    onTap,
+    ...here ? { trailing: { type: "Icon", key: key + "-here", name: "check" } } : {}
+  });
+  const body = { type: "SingleChildScrollView", key: "menu", flex: 1, padding: { top: 0, bottom: 0, start: sp(8 + c.insets.left), end: sp(8 + c.insets.right) }, children: [
+    { type: "Text", key: "menuTitle", style: "h4", bold: true, padding: { x: 16, y: 8 }, ...twin5("Men\xFA", "Menu") },
+    ...SECTIONS.map((s) => tile("menu-" + s.id, ICONS[s.id] || "list", s.label, s.labelEn, "nav." + s.id, s.id === from)),
+    tile("menu-settings", "settings", "Ajustes", "Settings", "openSettings", false)
+  ] };
+  return shell(ctx, { section: "menu", body, root: { onBack: "nav." + from } });
+}
+
+// src/explore.js
+var PAGE_N = 60;
+var EX_MAX = 500;
+var DEFAULT = { k: "all", g: "", y: "", l: "", o: "new", n: PAGE_N };
+var YEARS_BACK = 8;
+var DECADES = ["2020s", "2010s", "2000s", "1990s", "older"];
+var KINDS = ["all", "m", "s"];
+var ORDERS = ["new", "year"];
+var decadeOf = (n) => n >= 2020 ? "2020s" : n >= 2010 ? "2010s" : n >= 2e3 ? "2000s" : n >= 1990 ? "1990s" : "older";
+var recentYears = (now = Date.now()) => {
+  const y = new Date(now).getFullYear();
+  return Array.from({ length: YEARS_BACK }, (_, i) => y - i);
+};
+var yearNum = (y) => {
+  const n = Math.trunc(Number(y));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+function exOf(raw, genres = [], now = Date.now()) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const years = [...recentYears(now).map(String), ...DECADES];
+  return {
+    k: KINDS.includes(r.k) ? r.k : "all",
+    g: typeof r.g === "string" && r.g && (genres.length === 0 || genres.includes(r.g)) ? r.g : "",
+    y: years.includes(String(r.y)) ? String(r.y) : "",
+    l: ["L", "E", "S"].includes(r.l) ? r.l : "",
+    o: ORDERS.includes(r.o) ? r.o : "new",
+    n: Math.max(PAGE_N, Math.min(EX_MAX, Math.trunc(Number(r.n)) || PAGE_N))
+  };
+}
+function matches(f, ex) {
+  const [k, g, y, l] = Array.isArray(f) ? f : [];
+  if (ex.k !== "all" && k !== ex.k) return false;
+  if (ex.g && !(Array.isArray(g) && g.includes(ex.g))) return false;
+  if (ex.y) {
+    const n = yearNum(y);
+    if (!n || (/^\d{4}$/.test(ex.y) ? n !== Number(ex.y) : decadeOf(n) !== ex.y)) return false;
+  }
+  if (ex.l && !(typeof l === "string" && l.includes(ex.l))) return false;
+  return true;
+}
+function results(facets, ex) {
+  const ids = Object.keys(facets || {}).filter((id) => matches(facets[id], ex));
+  const byNew = (a, b) => (Number(b) || 0) - (Number(a) || 0);
+  return ids.sort(ex.o === "year" ? (a, b) => yearNum(facets[b][2]) - yearNum(facets[a][2]) || byNew(a, b) : byNew);
+}
+var EX_EVENTS = {
+  exKind: (ex, v) => ({ ...ex, k: v }),
+  exGenre: (ex, v) => ({ ...ex, g: v === "all" ? "" : v }),
+  exYear: (ex, v) => ({ ...ex, y: v === "all" ? "" : v }),
+  exLang: (ex, v) => ({ ...ex, l: v === "all" ? "" : v }),
+  exOrder: (ex, v) => ({ ...ex, o: v }),
+  exClear: (ex) => ({ ...DEFAULT, o: ex.o })
+};
+var TX = {
+  title: ["Explorar", "Explore"],
+  kind: ["Tipo", "Type"],
+  all: ["Todo", "All"],
+  movies: ["Pel\xEDculas", "Movies"],
+  series: ["Series", "Series"],
+  genre: ["G\xE9nero", "Genre"],
+  year: ["A\xF1o", "Year"],
+  lang: ["Idioma", "Language"],
+  order: ["Orden", "Order"],
+  clear: ["Limpiar filtros", "Clear filters"],
+  newest: ["M\xE1s nuevos", "Newest"],
+  byYear: ["A\xF1o", "Year"],
+  older: ["Anteriores", "Older"],
+  L: ["Latino", "Latin American"],
+  E: ["Castellano", "Castilian"],
+  S: ["Subtitulado", "Subtitled"],
+  back: ["Atr\xE1s", "Back"],
+  empty: ["Ning\xFAn t\xEDtulo con estos filtros.", "No title matches these filters."],
+  loading: ["Buscando\u2026", "Searching\u2026"]
+};
+var T = (k) => ({ text: TX[k][0], textEn: TX[k][1] });
+var L = (k, n = "labelText") => ({ [n]: TX[k][0], [n + "En"]: TX[k][1] });
+var opt = (value, k, label) => ({ value, label: label || TX[k][0], labelEn: label || TX[k][1] });
+var named = (slug2) => ({ value: slug2, label: nameOf(slug2, true), labelEn: nameOf(slug2, false) });
+var countText = (n, es) => n > EX_MAX ? es ? `m\xE1s de ${EX_MAX} t\xEDtulos` : `${EX_MAX}+ titles` : es ? `${n} ${n === 1 ? "t\xEDtulo" : "t\xEDtulos"}` : `${n} ${n === 1 ? "title" : "titles"}`;
+function exploreTree({ ex, genres, items, total, now = Date.now(), ctx }) {
+  const dd = (key, label, options, value) => ({ type: "DropdownButton", key, ...L(label), options: [opt("all", "all"), ...options], value: value || "all", onChanged: key, flex: 1 });
+  const years = [...recentYears(now).map((y) => opt(String(y), "", String(y))), ...DECADES.map((d) => d === "older" ? opt(d, "older") : opt(d, "", d))];
+  const filters = {
+    type: "Column",
+    key: "exFilters",
+    padding: { compact: 8, expanded: 16 },
+    gap: 8,
+    children: [
+      { type: "Chips", key: "exKind", options: [opt("all", "all"), opt("m", "movies"), opt("s", "series")], value: ex.k, onChanged: "exKind" },
+      { type: "Row", key: "exRow1", gap: 8, children: [
+        dd("exGenre", "genre", genres.map(named), ex.g),
+        dd("exYear", "year", years, ex.y)
+      ] },
+      { type: "Row", key: "exRow2", gap: 8, children: [
+        { type: "DropdownButton", key: "exLang", ...L("lang"), options: [opt("all", "all"), opt("L", "L"), opt("E", "E"), opt("S", "S")], value: ex.l || "all", onChanged: "exLang", flex: 1 },
+        { type: "DropdownButton", key: "exOrder", ...L("order"), options: [opt("new", "newest"), opt("year", "byYear")], value: ex.o, onChanged: "exOrder", flex: 1 }
+      ] },
+      { type: "Row", key: "exRow4", gap: 8, crossAxisAlignment: "center", children: [
+        { type: "Text", key: "exCount", style: "label", text: items ? countText(total, true) : TX.loading[0], textEn: items ? countText(total, false) : TX.loading[1], flex: 1 },
+        { type: "TextButton", key: "exClear", ...L("clear"), onPressed: "exClear" }
+      ] }
+    ]
+  };
+  const shown = items ? items.slice(0, ex.n) : [];
+  const body = !items ? { type: "Column", key: "exWait", mainAxisAlignment: "center", children: [{ type: "Text", key: "exWaitText", ...T("loading"), color: "muted" }], flex: 1 } : shown.length === 0 ? { type: "Text", key: "exNone", ...T("empty"), color: "muted", padding: 16 } : { type: "titleGrid", key: "exGrid", items: shown, flex: 1, onEndReached: { event: "exMore" }, done: shown.length >= Math.min(total, EX_MAX) };
+  const every = items ? [] : [{ ms: 1e3, event: "exLoad" }];
+  if (ctx) return shell(ctx, { section: "explore", body: [...importingRows(ctx.state), filters, body], root: every.length ? { every } : {}, leading: "back" });
+  return {
+    type: "Scaffold",
+    appBar: {
+      type: "AppBar",
+      mergeWithKinoBar: true,
+      dense: true,
+      divider: false,
+      leading: { type: "IconButton", key: "exBack", icon: "arrow_back", ...L("back", "labelText"), onPressed: "back" },
+      title: { type: "Text", key: "exTitle", style: "h4", maxLines: 1, ...T("title") }
+    },
+    body: { type: "Column", key: "exPage", children: [filters, body] },
+    ...items ? {} : { every: [{ ms: 1e3, event: "exLoad" }] }
+  };
 }
 
 // src/plugin.js
 var PAGE = 20;
 var animeIdOf = (ref) => String(ref).split(":")[1] ?? "";
 async function home() {
-  if (!status().usable) return [];
-  return homeRows();
+  let d = readHome();
+  if ((!d || homeStale()) && (readHomeFile() || status().usable)) d = await loadHome();
+  if (!d) return [];
+  return d.rows.filter((r) => !r.id.startsWith("sec.") && r.items.length).map((r) => ({ id: r.id, title: r.title, titleEn: r.titleEn, ...r.ref ? { ref: r.ref } : {}, items: r.items }));
+}
+function fileRow(id) {
+  const r = readHomeFile()?.rows.find((x) => x.id === id);
+  return r ? r.items.map(homeFileCard) : null;
 }
 async function browse(ref, cursor) {
   const offset = cursor ? parseInt(cursor, 10) || 0 : 0;
+  const page = (list) => ({ items: list.slice(offset, offset + PAGE), next: offset + PAGE < list.length ? String(offset + PAGE) : void 0 });
+  if (ref === "browse:new" || ref === "browse:premieres") return page(fileRow(ref === "browse:new" ? "new" : "premieres") ?? []);
+  const kind = /^browse:kind:(movie|series)$/.exec(ref);
+  if (kind) {
+    const k = kind[1] === "movie" ? "m" : "s";
+    const facets = getFacets();
+    const ids2 = Object.keys(facets).filter((id) => facets[id][0] === k).sort((a, b) => Number(b) - Number(a));
+    if (!ids2.length) return page(fileRow(`kind.${kind[1]}.trend`) ?? []);
+    const items2 = await cards(ids2.slice(offset, offset + PAGE));
+    return { items: items2, next: offset + PAGE < ids2.length ? String(offset + PAGE) : void 0 };
+  }
   const ids = browseIds(ref) ?? [];
   const items = await cards(ids.slice(offset, offset + PAGE));
   return { items, next: offset + PAGE < ids.length ? String(offset + PAGE) : void 0 };
@@ -519,11 +1195,12 @@ async function search(query) {
   return items.filter(isTitleRec).map(card);
 }
 async function details(ref) {
-  const [rec] = await kino.catalog.get(["t:" + animeIdOf(ref)]);
-  if (!rec) return null;
-  const d = rec.data ?? {};
+  const id = animeIdOf(ref);
+  const [rec] = await kino.catalog.get(["t:" + id]);
+  const d = rec ? rec.data ?? {} : homeCard(id);
+  if (!d) return null;
   return {
-    title: rec.title,
+    title: rec ? rec.title : d.title,
     poster: img(d.poster, "w500"),
     backdrop: img(d.backdrop, "w1280"),
     genres: d.genres?.length ? d.genres : void 0,
@@ -532,13 +1209,21 @@ async function details(ref) {
     overview: d.overview || void 0
   };
 }
-async function episodes(ref) {
-  const animeId = animeIdOf(ref);
+async function episodeKeys(animeId) {
   const [title] = await kino.catalog.get(["t:" + animeId]);
-  if (!title) return { episodes: [] };
+  if (!title) return null;
   const kp = title.data?.kp ?? 0;
   const pageRecs = kp ? await kino.catalog.get(Array.from({ length: kp }, (_, j) => `t:${animeId}:k${j}`)) : [];
-  const eps = pageRecs.flatMap((r) => r.data?.e ? r.data.e.split(",") : []).map((epRef) => {
+  return pageRecs.flatMap((r) => r.data?.e ? r.data.e.split(",") : []);
+}
+async function episodes(ref) {
+  const animeId = animeIdOf(ref);
+  const keys = await episodeKeys(animeId);
+  if (!keys) {
+    if (homeCard(animeId)) throw kino.error("unavailable", "catalog not yet imported", { userMessage: "Preparando el cat\xE1logo, intenta en unos segundos." });
+    return { episodes: [] };
+  }
+  const eps = keys.map((epRef) => {
     const m = /^s(\d+)e(\d+)$/.exec(epRef);
     return m ? { season: +m[1], number: +m[2], ref: `s:${animeId}:${epRef}` } : null;
   }).filter(Boolean);
@@ -580,7 +1265,9 @@ async function viaResolver(embed) {
   return { url: s.url, ...Object.keys(headers).length ? { headers } : {} };
 }
 async function resolve(ref) {
-  const { animeId, epRef, alt } = parseRef(ref);
+  const parsed = parseRef(ref);
+  const { animeId, alt } = parsed;
+  const epRef = parsed.epRef ?? (await episodeKeys(animeId) ?? [])[0];
   if (!epRef) throw kino.error("not_found", "not an episode ref");
   const servers = await serversOf(animeId, epRef);
   if (!servers.length) throw kino.error("not_found", `no servers for ${epRef}`);
@@ -629,54 +1316,141 @@ function progressView(st, timer) {
   };
   return { type: "Scaffold", key: "gate-root", body, every: timer };
 }
+function importFlags() {
+  const st = status();
+  return { importing: !st.ready && st.usable && !st.updating, importPct: Math.round((st.progress || 0) * 100), updating: !!st.updating };
+}
+var exGenres = () => GENRES.map(([slug2]) => slug2);
+var exState = (state) => exOf(state && state.ex, exGenres());
+var exMemo = (
+  /** @type {{ key: string, ids: string[] } | null} */
+  null
+);
+var exKey = (ex) => JSON.stringify([ex.k, ex.g, ex.y, ex.l, ex.o, kino.storage.get("kawaii:seq"), kino.storage.get("kawaii:importPart")]);
+function exRun(ex) {
+  const key = exKey(ex);
+  if (!exMemo || exMemo.key !== key) exMemo = { key, ids: results(getFacets(), ex) };
+  return exMemo;
+}
+async function exView(c) {
+  const ex = exState(c.state);
+  const r = exRun(ex);
+  const items = await cards(r.ids.slice(0, Math.min(ex.n, EX_MAX)));
+  return exploreTree({ ex, genres: exGenres(), items, total: r.ids.length, ctx: c });
+}
+function settingsView(c) {
+  const t = (key, style, es, en = es) => ({ type: "Text", key, style, text: es, textEn: en });
+  const body = { type: "Column", key: "settingsPage", flex: 1, gap: 12, padding: 16, children: [
+    t("settingsTitle", "h4", "Ajustes", "Settings"),
+    t("settingsStatus", "p", status().label),
+    { type: "ElevatedButton", key: "settingsReload", icon: "refresh", labelText: "Recargar cat\xE1logo", labelTextEn: "Reload catalog", onPressed: "refreshCatalog" }
+  ] };
+  return shell(c, { section: "menu", body, root: { onBack: "back" }, leading: "back" });
+}
 async function screen(arg) {
   const c = arg && typeof arg === "object" ? arg : {};
+  const state = c.state || {};
   const st = status();
   const timer = { ms: 1e3, event: "syncTick" };
-  if (!st.usable) {
-    return progressView(st, timer);
-  }
-  const v = st.ready ? "ready" : String(st.progress);
-  let data = readHome();
-  if (homeStale(v)) {
-    try {
-      data = await loadHome(v);
-    } catch {
+  if (!readHomeFile() && !st.usable) return progressView(st, timer);
+  const route = c.route && c.route.name;
+  let tree;
+  if (route === "settings") tree = settingsView(c);
+  else if (route === "explore") tree = await exView(c);
+  else {
+    const section2 = isSection(state.section) ? state.section : "home";
+    if (section2 === "menu") tree = menuView(c);
+    else {
+      const data = readHome();
+      const stale = !data || !state.homeLoad && !state.homeFailed && homeStale();
+      tree = sectionTree(stale && data ? { ...c, state: { ...state, homeLoad: true } } : c, data, section2);
     }
   }
-  if (!data || !data.rows || !data.rows.length) return progressView(st, timer);
-  const tree = homeView(c, data);
   if (st.ready || !tree || typeof tree !== "object") return tree;
-  const std = tree.every ? Array.isArray(tree.every) ? tree.every : [tree.every] : [];
+  const std = tree.every ? [].concat(tree.every) : [];
   return { ...tree, every: [...std, timer] };
+}
+var INDEX_RETRY_MS = 5 * 60 * 1e3;
+function navigate(ev, section2) {
+  const state = ev && ev.state || {};
+  const route = ev && ev.route && (ev.route.name === "explore" || ev.route.name === "settings") ? ev.route.name : null;
+  const under = state.section === "menu" ? fromOf(state) : fromOf({ from: state.section });
+  if (section2 === "explore") return route === "explore" ? { state: {} } : { route: { push: "explore" }, state: { ex: exState(state), section: under } };
+  const out = { state: { section: section2, homeLoad: homeStale(), homeFailed: false, ...section2 === "menu" ? { from: under } : {} } };
+  return route ? { ...out, route: { pop: true } } : out;
 }
 async function screenEvent(ev) {
   const name = ev && (ev.name != null ? ev.name : ev.event != null ? ev.event : ev.type);
+  const state = ev && ev.state || {};
   try {
+    if (isHomeTick(name)) {
+      try {
+        await loadHome();
+        return { state: { homeLoad: false, homeFailed: false } };
+      } catch (e) {
+        try {
+          kino.log("home failed: " + (e && (e.code || e.message) || e));
+        } catch {
+        }
+        return { state: { homeLoad: false, homeFailed: true } };
+      }
+    }
     switch (name) {
       case "syncTick": {
-        const catalogKey = getCatalogKey();
+        if (!readHomeFile()) {
+          const at = Number(kino.storage.get("kawaii:indexAt") || 0);
+          try {
+            if (!readIndex()?.home && Date.now() - at > INDEX_RETRY_MS) await fetchIndexNow();
+          } catch {
+          }
+          if (await ensureHomeFile()) return { state: { homeLoad: true, ...importFlags() } };
+        }
         let r;
         try {
-          r = await step({ catalogKey });
+          r = await step({ catalogKey: getCatalogKey() });
         } catch (e) {
           try {
             kino.log("syncTick step failed: " + (e && (e.code || e.message) || e));
           } catch {
           }
-          return { state: { syncing: false, syncFailed: true } };
+          return { state: { syncing: false, syncFailed: true, ...importFlags() } };
         }
-        if (r.done) return { state: { syncing: false, syncFailed: false, ready: true } };
-        return { state: { syncing: true, progress: r.progress, label: r.label } };
+        return { state: { syncing: !r.done, syncFailed: false, progress: r.progress, label: r.label, ...importFlags(), ...homeStale() ? { homeLoad: true } : {} } };
       }
       case "refreshCatalog":
         try {
           markRefreshDue();
         } catch {
         }
-        return { state: { syncing: true } };
-      default:
+        return { state: { syncing: true }, toast: { text: "Recargando el cat\xE1logo\u2026", textEn: "Reloading the catalog\u2026", role: "info" } };
+      case "searchWait": {
+        const pct = Math.min(99, Math.round((status().progress || 0) * 100));
+        return { toast: { text: `Espera a que termine de importarse el cat\xE1logo (${pct} %). La b\xFAsqueda se activa al terminar.`, textEn: `Wait for the catalog to finish importing (${pct} %). Search turns on when it finishes.`, role: "info" } };
+      }
+      case "openSettings":
+        return { route: { push: "settings" } };
+      case "back":
+        return { route: { pop: true } };
+      case HOME_RETRY:
+        return { state: { homeLoad: true, homeFailed: false, homeGen: nextHomeGen(state) } };
+      case "exLoad":
         return {};
+      case "exMore": {
+        const ex = exState(state);
+        return { state: { ex: { ...ex, n: Math.min(EX_MAX, ex.n + PAGE_N) } } };
+      }
+      case "close_screen":
+        return { close: true };
+      default: {
+        if (name === "nav" && typeof ev.value === "string") return navigate(ev, navSection("nav." + ev.value) || "home");
+        if (navSection(name)) return navigate(ev, navSection(name));
+        if (typeof name === "string" && Object.hasOwn(EX_EVENTS, name)) {
+          const v = ev && ev.value !== void 0 ? ev.value : ev && ev.arg;
+          const ex = exOf(EX_EVENTS[name](exState(state), typeof v === "boolean" ? v : String(v == null ? "all" : v)), exGenres());
+          return { state: { ex: { ...ex, n: PAGE_N } } };
+        }
+        return {};
+      }
     }
   } catch (e) {
     try {

@@ -55,7 +55,7 @@ export function kinoWith(files = {}, { native = false } = {}) {
     },
   };
   globalThis.kino = k;
-  return { kino: k, calls, files };
+  return { kino: globalThis.kino, calls, files }; // the preload wraps what it is given: the global one is the one the plugin sees
 }
 
 /** Puts a sealed home file in `files` and an index naming it in storage. */
