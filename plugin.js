@@ -583,6 +583,7 @@ async function screen(arg) {
     } catch {
     }
   }
+  if (!data || !data.rows || !data.rows.length) return progressView(st, timer);
   const tree = homeView(c, data);
   if (tree && typeof tree === "object") {
     const std = tree.every ? Array.isArray(tree.every) ? tree.every : [tree.every] : [];

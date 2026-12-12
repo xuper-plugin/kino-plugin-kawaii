@@ -206,11 +206,13 @@ export async function screen(arg) {
     return progressView(st, timer);
   }
 
-  // Catalog is usable (at least part 0 imported): show home
+  // Catalog is usable (at least part 0 imported): try to load home
   let data = readHome();
   if (!data || homeStale()) {
-    try { data = await loadHome(); } catch { /* catalog might be empty; show empty home */ }
+    try { data = await loadHome(); } catch { /* catalog might be empty */ }
   }
+  // If no rows yet (catalog importing but content not ready), show progress
+  if (!data || !data.rows || !data.rows.length) return progressView(st, timer);
   const tree = homeView(c, data);
   if (tree && typeof tree === "object") {
     const std = tree.every ? (Array.isArray(tree.every) ? tree.every : [tree.every]) : [];
