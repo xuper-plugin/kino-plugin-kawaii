@@ -1,6 +1,6 @@
 // Entry de Kawaii: catálogo offline (kino.catalog) + servidores embed resueltos por el resolutor de xuper. La pantalla propia es
 // la de MegaVideo (src/ui/*), alimentada por el archivo home del generador (src/catalog/home.js) antes de que llegue el catálogo.
-import { step, status, getCatalogKey, markRefreshDue, readIndex, fetchIndexNow, getFacets, getGenres } from "./catalog/sync.js";
+import { step, status, getCatalogKey, markRefreshDue, readIndex, fetchIndexNow, getFacets, checkForUpdate } from "./catalog/sync.js";
 import { ensureHomeFile, readHomeFile, homeCard } from "./catalog/home.js";
 import { readHome, loadHome, homeStale } from "./data/home.js";
 import { img, isTitleRec, card, cards, homeFileCard, browseIds } from "./data/rows.js";
@@ -274,7 +274,9 @@ export async function screenEvent(ev) {
   const state = (ev && ev.state) || {};
   try {
     if (isHomeTick(name)) {
-      try { await loadHome(); return { state: { homeLoad: false, homeFailed: false } }; } catch (e) {
+      // the reload is also when a usable catalog looks for a new one (at most every 12 h); its import runs behind the screen
+      try { await checkForUpdate(); } catch { /* the next reload tries again */ }
+      try { await loadHome(); return { state: { homeLoad: false, homeFailed: false, ...importFlags() } }; } catch (e) {
         try { kino.log("home failed: " + ((e && (e.code || e.message)) || e)); } catch { /* no log */ }
         return { state: { homeLoad: false, homeFailed: true } };
       }

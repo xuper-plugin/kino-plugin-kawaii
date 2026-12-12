@@ -1,4 +1,5 @@
 // Catalog sync: native importFile path (schema 2).
+import { ensureHomeFile } from "./home.js";
 // Replaces import.js — same external API: step, status, getCatalogKey, markRefreshDue.
 //
 // State in kino.storage (all keys prefixed "kawaii:"):
@@ -12,6 +13,9 @@
 //   :recentS     JSON [id, ...] newest-first (from summary)
 //   :genres      JSON {genre: [id, ...]}
 //   :facets      JSON {id: [kind "m"|"s", genres[], year, language letters]} (Explorar)
+//   :checkedAt   epoch ms of the last successful look for a new catalog (checkForUpdate)
+//   :reimport    "1" while a new catalog is imported over the one on show (it stays usable)
+//   :prevIds     JSON [id] the titles before that import; :seenIds the ones it brought (what is left of prevIds goes away)
 
 const K = {
   seq:        "kawaii:seq",
@@ -24,7 +28,12 @@ const K = {
   recentS:    "kawaii:recentS",
   genres:     "kawaii:genres",
   facets:     "kawaii:facets",
+  checkedAt:  "kawaii:checkedAt",
+  reimport:   "kawaii:reimport",
+  prevIds:    "kawaii:prevIds",
+  seenIds:    "kawaii:seenIds",
 };
+const CHECK_EVERY_MS = 12 * 60 * 60 * 1000; // a usable catalog looks for a new one at most this often
 
 const INDEX_V2_URL = "https://github.com/xuper-plugin/kino-plugin-kawaii/releases/download/catalog/index-v2.json";
 const INDEX_V1_URL = INDEX_V2_URL.replace("index-v2.json", "index.json");
@@ -178,7 +187,8 @@ async function importPartManually(p, part, catalogKey, t0) {
 }
 
 /** Marks the import finished. */
-function finish(ix) {
+async function finish(ix) {
+  if (kino.storage.get(K.reimport)) await endReimport();
   kino.storage.set(K.seq, String(ix.head ?? ix.base.seq ?? Date.now()));
   kino.storage.remove(K.refreshDue);
   kino.storage.remove(K.job);
@@ -188,7 +198,13 @@ function finish(ix) {
 
 /** Records part `part` as imported; true when it was the last one. */
 function partDone(p, part, total, summary) {
-  applySummary(summary ?? p.summary ?? []);
+  const rows = summary ?? p.summary ?? [];
+  applySummary(rows);
+  if (kino.storage.get(K.reimport)) {
+    const seen = parse(kino.storage.get(K.seenIds), []);
+    for (const t of Array.isArray(rows) ? rows : []) if (Array.isArray(t) && t[0]) seen.push(String(t[0]));
+    kino.storage.set(K.seenIds, JSON.stringify(seen));
+  }
   kino.storage.set(K.importPart, String(part + 1));
   kino.storage.remove(K.job);
   return part + 1 >= total;
@@ -206,7 +222,8 @@ export async function step(opts = {}) {
   const refreshDue = !!kino.storage.get(K.refreshDue);
   const seq        = Number(kino.storage.get(K.seq) ?? "0");
 
-  if (seq > 0 && !refreshDue) {
+  const reimport   = !!kino.storage.get(K.reimport);
+  if (seq > 0 && !refreshDue && !reimport) {
     return { done: true, progress: 1, label: "Catálogo al día" };
   }
 
@@ -281,12 +298,77 @@ export function status() {
   const done   = seq > 0 && !refreshDue;
   const usable = done || part > 0;   // at least part 0 imported
 
+  // A new catalog coming in over the one on show: still usable, the line on top says so.
+  if (done && kino.storage.get(K.reimport)) {
+    return { ready: false, usable: true, importing: true, updating: true, progress: total ? part / total : 0, label: "Actualizando catálogo…" };
+  }
   if (done)   return { ready: true,  usable: true,  importing: false, progress: 1,              label: "Catálogo al día" };
   if (usable) return { ready: false, usable: true,  importing: true,  progress: total ? part / total : 0, label: importing(part, total) };
   if (part === 0 && kino.storage.get(K.index)) {
     return { ready: false, usable: false, importing: true, progress: 0, label: "Descargando catálogo…" };
   }
   return { ready: false, usable: false, importing: false, progress: 0, label: "Sin catálogo" };
+}
+
+// ── Keeping up with the generator ────────────────────────────────────────────
+
+/**
+ * At most every 12 h (and only once a catalog is in): reads the index, takes a new home file, and when the index's head moved
+ * starts importing the new catalog over the one on show (step() does it; the old one stays usable). True when it started one.
+ * A failed read does not count as a look: the next call tries again.
+ */
+export async function checkForUpdate({ now = Date.now() } = {}) {
+  const seq = Number(kino.storage.get(K.seq) ?? "0");
+  if (!(seq > 0) || kino.storage.get(K.reimport) || kino.storage.get(K.refreshDue)) return false;
+  if (now - Number(kino.storage.get(K.checkedAt) ?? 0) < CHECK_EVERY_MS) return false;
+  let ix;
+  try { ix = await fetchIndexNow(); } catch (e) {
+    try { kino.log("update check failed: " + ((e && (e.code || e.message)) || e)); } catch { /* no log */ }
+    return false;
+  }
+  kino.storage.set(K.checkedAt, String(now));
+  await ensureHomeFile();
+  if (String(ix.head ?? ix.base.seq) === String(seq)) return false;
+  const prev = [...new Set([...Object.keys(getFacets()), ...getRecentS()])];
+  kino.storage.set(K.prevIds, JSON.stringify(prev));
+  kino.storage.set(K.seenIds, "[]");
+  kino.storage.set(K.importPart, "0");
+  kino.storage.remove(K.job);
+  kino.storage.remove(K.partAt);
+  open = null;
+  kino.storage.set(K.reimport, "1");
+  return true;
+}
+
+/** The records of these titles: t:<id>, its key pages and its episodes' servers. */
+async function titleRecordIds(ids) {
+  const out = [];
+  for (let i = 0; i < ids.length; i += BATCH) {
+    const recs = await kino.catalog.get(ids.slice(i, i + BATCH).map((id) => "t:" + id));
+    for (const r of recs) {
+      const id = r.id.slice(2);
+      const kp = Number(r.data?.kp) || 0;
+      const pages = kp ? await kino.catalog.get(Array.from({ length: kp }, (_, j) => `t:${id}:k${j}`)) : [];
+      out.push(r.id, ...pages.map((p) => p.id), ...pages.flatMap((p) => (p.data?.e ? p.data.e.split(",") : []).map((e) => `e:${id}:${e}`)));
+    }
+  }
+  return out;
+}
+
+/** The end of an import over the catalog on show: the titles it did not bring go, the lists take its order. */
+async function endReimport() {
+  const seen = [...new Set(parse(kino.storage.get(K.seenIds), []))];
+  const kept = new Set(seen);
+  const gone = parse(kino.storage.get(K.prevIds), []).filter((id) => !kept.has(id));
+  const recs = await titleRecordIds(gone);
+  for (let i = 0; i < recs.length; i += BATCH) await kino.catalog.remove(recs.slice(i, i + BATCH));
+  applySummary(gone.map((id) => [id]), true);
+  const L = loadLists();
+  L.S = seen;
+  saveLists(L);
+  kino.storage.remove(K.reimport);
+  kino.storage.remove(K.prevIds);
+  kino.storage.remove(K.seenIds);
 }
 
 /** Force re-import on the next step() call. */
