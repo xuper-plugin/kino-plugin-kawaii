@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { kinoWith, withHomeFile, homeDoc } from "./fixtures.mjs";
+import { kinoWith, withHomeFile, homeDoc, nodes } from "./fixtures.mjs";
 import { ensureHomeFile, resetHomeFile } from "../src/catalog/home.js";
 import { loadHome, resetHome } from "../src/data/home.js";
 import { homeView } from "../src/ui/home.js";
@@ -8,14 +8,6 @@ import { homeView } from "../src/ui/home.js";
 test.beforeEach(() => { resetHome(); resetHomeFile(); });
 test.after(() => { delete globalThis.kino; });
 
-/** Every node of a tree, depth first. */
-export function nodes(n, out = []) {
-  if (!n || typeof n !== "object") return out;
-  if (Array.isArray(n)) { for (const x of n) nodes(x, out); return out; }
-  if (n.type) out.push(n);
-  for (const v of Object.values(n)) if (v && typeof v === "object") nodes(v, out);
-  return out;
-}
 const find = (tree, key) => nodes(tree).find((n) => n.key === key);
 const PHONE = { device: "phone", caps: ["immersive"], insets: { top: 24 }, state: {} };
 

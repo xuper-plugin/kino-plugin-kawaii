@@ -6,7 +6,7 @@ import { gzipSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createKino } from "../sdk/kino-shim.mjs";
-import { step, status, getRecentS, getGenres } from "../src/catalog/sync.js";
+import { step, status, getRecentS, getGenres, getFacets } from "../src/catalog/sync.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const manifest = JSON.parse(readFileSync(join(root, "kino-plugin.json"), "utf8"));
@@ -56,4 +56,6 @@ test("sin importFile: cada parte se baja, descifra y escribe por tramos hasta te
   assert.deepEqual(getRecentS(), ["3", "2", "1"]);
   assert.deepEqual(getGenres().accion, ["3", "1"]);
   assert.equal(status().ready, true);
+  assert.deepEqual(getFacets()["3"], ["s", ["accion"], 2026, "L"], "Explorar's facets come from the summaries");
+  assert.equal(Object.keys(getFacets()).length, 3);
 });

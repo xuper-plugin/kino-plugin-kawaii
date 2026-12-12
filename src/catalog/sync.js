@@ -11,6 +11,7 @@
 //   :partAt      manual path: upsert items of the current part already written
 //   :recentS     JSON [id, ...] newest-first (from summary)
 //   :genres      JSON {genre: [id, ...]}
+//   :facets      JSON {id: [kind "m"|"s", genres[], year, language letters]} (Explorar)
 
 const K = {
   seq:        "kawaii:seq",
@@ -22,6 +23,7 @@ const K = {
   partAt:     "kawaii:partAt",
   recentS:    "kawaii:recentS",
   genres:     "kawaii:genres",
+  facets:     "kawaii:facets",
 };
 
 const INDEX_V2_URL = "https://github.com/xuper-plugin/kino-plugin-kawaii/releases/download/catalog/index-v2.json";
@@ -45,12 +47,14 @@ function loadLists() {
   return {
     S: parse(kino.storage.get(K.recentS), []),       // id[]
     G: parse(kino.storage.get(K.genres), {}),         // {genre: id[]}
+    F: parse(kino.storage.get(K.facets), {}),         // {id: [kind, genres, year, langs]}
   };
 }
 
 function saveLists(L) {
   kino.storage.set(K.recentS, JSON.stringify(L.S));
   kino.storage.set(K.genres,  JSON.stringify(L.G));
+  kino.storage.set(K.facets,  JSON.stringify(L.F));
 }
 
 /** Update lists from summary rows. Each row: [id, kind, genres, ok, year, lang]. */
@@ -60,6 +64,7 @@ function applySummary(summary, drop = false) {
     if (!Array.isArray(t) || !t[0]) continue;
     const id = String(t[0]);
     if (drop) {
+      delete L.F[id];
       L.S = L.S.filter(x => x !== id);
       for (const name of Object.keys(L.G)) {
         L.G[name] = L.G[name].filter(x => x !== id);
@@ -69,6 +74,7 @@ function applySummary(summary, drop = false) {
     }
     if (!L.S.includes(id)) L.S.push(id);
     const genres = Array.isArray(t[2]) ? t[2] : [];
+    L.F[id] = [t[1] === "m" ? "m" : "s", genres.map(String), Number(t[4]) || 0, typeof t[5] === "string" ? t[5] : ""];
     for (const g of genres) {
       const name = String(g);
       if (!L.G[name]) L.G[name] = [];
@@ -81,6 +87,7 @@ function applySummary(summary, drop = false) {
 /** Accessors for plugin.js (home/browse). */
 export function getRecentS()  { return parse(kino.storage.get(K.recentS), []); }
 export function getGenres()   { return parse(kino.storage.get(K.genres), {}); }
+export function getFacets()   { return parse(kino.storage.get(K.facets), {}); }
 
 // ── Index ────────────────────────────────────────────────────────────────────
 

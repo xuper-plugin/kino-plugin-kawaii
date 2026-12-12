@@ -67,3 +67,12 @@ export function withHomeFile(env, doc = homeDoc(), url = "https://github.com/x/h
   env.kino.storage.set("kawaii:indexAt", String(Date.now()));
   return { ix, sealed: s };
 }
+
+/** Every node of a tree, depth first. */
+export function nodes(n, out = []) {
+  if (!n || typeof n !== "object") return out;
+  if (Array.isArray(n)) { for (const x of n) nodes(x, out); return out; }
+  if (n.type) out.push(n);
+  for (const v of Object.values(n)) if (v && typeof v === "object") nodes(v, out);
+  return out;
+}
