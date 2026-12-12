@@ -413,6 +413,11 @@ function homeView(ctx, data, { section: section2 = "home" } = {}) {
 // src/plugin.js
 var PAGE = 20;
 var isTitleRec = (r) => /^t:[^:]+$/.test(r.id);
+var TMDB = "https://image.tmdb.org/t/p/";
+function img(path, size) {
+  if (!path) return void 0;
+  return path.startsWith("http") ? path : TMDB + size + path;
+}
 function card2(record) {
   const d = record.data ?? {};
   return {
@@ -420,9 +425,9 @@ function card2(record) {
     ref: "s:" + record.id.replace(/^t:/, ""),
     title: record.title,
     kind: d.kind ?? "series",
-    year: d.year,
-    poster: d.poster || void 0,
-    backdrop: d.backdrop || void 0,
+    year: d.year ? Number(d.year) || d.year : void 0,
+    poster: img(d.poster, "w342"),
+    backdrop: img(d.backdrop, "w1280"),
     overview: d.overview || void 0,
     genres: d.genres?.length ? d.genres : void 0,
     rating: void 0,
@@ -486,10 +491,10 @@ async function details(ref) {
   const { title, data: d = {} } = recs[0];
   return {
     title,
-    poster: d.poster || void 0,
-    backdrop: d.backdrop || void 0,
+    poster: img(d.poster, "w500"),
+    backdrop: img(d.backdrop, "w1280"),
     genres: d.genres?.length ? d.genres : void 0,
-    year: d.year,
+    year: d.year ? Number(d.year) || d.year : void 0,
     ids: d.ids?.mal || d.ids?.anilist ? d.ids : void 0,
     overview: d.overview || void 0
   };

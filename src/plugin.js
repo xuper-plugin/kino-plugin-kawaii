@@ -8,6 +8,13 @@ const PAGE = 20;
 /** Solo registros de título ("t:<id>" sin segundo colon): descarta key-pages y server records. */
 const isTitleRec = (r) => /^t:[^:]+$/.test(r.id);
 
+const TMDB = "https://image.tmdb.org/t/p/";
+/** Convierte path relativo de TMDB a URL completa; pasa URLs absolutas sin cambio. */
+function img(path, size) {
+  if (!path) return undefined;
+  return path.startsWith("http") ? path : TMDB + size + path;
+}
+
 function card(record) {
   const d = record.data ?? {};
   return {
@@ -15,9 +22,9 @@ function card(record) {
     ref: "s:" + record.id.replace(/^t:/, ""),
     title: record.title,
     kind: d.kind ?? "series",
-    year: d.year,
-    poster: d.poster || undefined,
-    backdrop: d.backdrop || undefined,
+    year: d.year ? Number(d.year) || d.year : undefined,
+    poster: img(d.poster, "w342"),
+    backdrop: img(d.backdrop, "w1280"),
     overview: d.overview || undefined,
     genres: d.genres?.length ? d.genres : undefined,
     rating: undefined,
@@ -94,10 +101,10 @@ export async function details(ref) {
   const { title, data: d = {} } = recs[0];
   return {
     title,
-    poster: d.poster || undefined,
-    backdrop: d.backdrop || undefined,
+    poster: img(d.poster, "w500"),
+    backdrop: img(d.backdrop, "w1280"),
     genres: d.genres?.length ? d.genres : undefined,
-    year: d.year,
+    year: d.year ? Number(d.year) || d.year : undefined,
     ids: d.ids?.mal || d.ids?.anilist ? d.ids : undefined,
     overview: d.overview || undefined,
   };
