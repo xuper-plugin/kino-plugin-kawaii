@@ -194,8 +194,7 @@ async function resolveStream(ref) {
 }
 /** Progress gate view while the catalog is not ready. */
 function progressView(st, timer) {
-  const pct = st.progress != null ? Math.round(st.progress * 100) : 0;
-  const label = st.label || (st.importing ? `Importando… ${pct} %` : "Preparando catálogo…");
+  const label = st.importing && st.label ? st.label : "Preparando el catálogo…"; // "Sin catálogo" is a state, not something to tell the person waiting
   const body = {
     type: "Column", key: "gate-body", crossAxisAlignment: "center", mainAxisAlignment: "center", gap: 16,
     children: [

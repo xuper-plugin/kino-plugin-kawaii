@@ -1421,8 +1421,7 @@ async function resolveStream(ref) {
   throw kino.error("unavailable", "no server gave a stream", { userMessage: "Ning\xFAn servidor respondi\xF3. Prueba m\xE1s tarde." });
 }
 function progressView(st, timer) {
-  const pct = st.progress != null ? Math.round(st.progress * 100) : 0;
-  const label = st.label || (st.importing ? `Importando\u2026 ${pct} %` : "Preparando cat\xE1logo\u2026");
+  const label = st.importing && st.label ? st.label : "Preparando el cat\xE1logo\u2026";
   const body = {
     type: "Column",
     key: "gate-body",
