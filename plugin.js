@@ -445,8 +445,34 @@ function browseIds(ref) {
   return null;
 }
 
+// src/data/seen.js
+var KEY = "kawaii:seen";
+var SEEN_MAX = 40;
+function seenList() {
+  try {
+    const l = JSON.parse(kino.storage.get(KEY) || "[]");
+    return Array.isArray(l) ? l.filter((x) => x && typeof x.id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+function noteSeen({ id, kind, season, number }) {
+  try {
+    const s = Number(season), e = Number(number);
+    const entry = { id: String(id), kind: kind === "m" ? "m" : "s", ...Number.isFinite(s) && Number.isFinite(e) ? { s, e } : {}, at: Date.now() };
+    kino.storage.set(KEY, JSON.stringify([entry, ...seenList().filter((x) => x.id !== entry.id)].slice(0, SEEN_MAX)));
+  } catch {
+  }
+}
+var seenBadge = (x) => x.s != null && x.e != null ? `T${x.s} \xB7 E${x.e}` : "";
+var seenAt = () => {
+  const l = seenList();
+  return l.length ? Number(l[0].at) || 0 : 0;
+};
+
 // src/data/home.js
-var KEY = "kawaii:ui:home";
+var SEEN_ROW = 20;
+var KEY2 = "kawaii:ui:home";
 var MAX_AGE_MS = 10 * 60 * 1e3;
 function rowIdOf(id) {
   if (id === "trend") return "home.1";
@@ -468,7 +494,7 @@ var catalogV = () => {
 function readHome() {
   if (memo2) return memo2;
   try {
-    const d = JSON.parse(kino.storage.get(KEY) || "null");
+    const d = JSON.parse(kino.storage.get(KEY2) || "null");
     if (d && Array.isArray(d.rows) && Array.isArray(d.fresh)) memo2 = d;
   } catch {
   }
@@ -476,7 +502,7 @@ function readHome() {
 }
 function homeStale() {
   const d = readHome();
-  if (!d || Date.now() - Number(d.at) > MAX_AGE_MS) return true;
+  if (!d || Date.now() - Number(d.at) > MAX_AGE_MS || (d.seenAt || 0) !== seenAt()) return true;
   const sha = homeFileSha();
   if (d.src === "file") return d.sha !== sha;
   return sha !== "" || d.v !== catalogV();
@@ -491,6 +517,19 @@ async function loadHome() {
     src = "catalog";
     rows = (await homeRows()).map((r) => ({ ...r, id: r.id === "browse.recent" ? "recent" : r.id.replace(/^browse\.genre\./, "cat.") }));
   }
+  const hist = seenList();
+  if (hist.length) {
+    const have = new Map((await cards(hist.map((x) => x.id))).map((c) => [c.id, c]));
+    const items = hist.map((x) => {
+      const c = have.get(x.id) || (homeCard(x.id) ? homeFileCard(homeCard(x.id)) : null);
+      const b = seenBadge(x);
+      return c ? { ...c, ...b && x.kind === "s" ? { badges: [b] } : {} } : null;
+    }).filter(Boolean);
+    if (items.length) rows.unshift(
+      { id: "seen", title: "Seguir viendo", titleEn: "Continue watching", items: items.slice(0, SEEN_ROW) },
+      { id: "sec.seen", title: "Seguir viendo", titleEn: "Continue watching", items }
+    );
+  }
   const first = rows.find((r) => r.id === "home.4") || rows.find((r) => r.id === "recent");
   const fresh = (first ? first.items : []).filter((c) => c.backdrop);
   const genre = {}, lang = {};
@@ -500,10 +539,10 @@ async function loadHome() {
     const l = raw.get(c.id)?.langs;
     if (l) lang[c.id] = l;
   }
-  const data = { at: Date.now(), src, sha: homeFileSha(), v: src === "catalog" ? catalogV() : "", rows, fresh, genre, lang };
+  const data = { at: Date.now(), src, sha: homeFileSha(), v: src === "catalog" ? catalogV() : "", seenAt: seenAt(), rows, fresh, genre, lang };
   memo2 = data;
   try {
-    kino.storage.set(KEY, JSON.stringify(data));
+    kino.storage.set(KEY2, JSON.stringify(data));
   } catch {
   }
   return data;
@@ -1335,6 +1374,17 @@ async function viaResolver(embed) {
   return { url: s.url, ...Object.keys(headers).length ? { headers } : {} };
 }
 async function resolve(ref) {
+  const out = await resolveStream(ref);
+  try {
+    const { animeId, epRef } = parseRef(ref);
+    const m = /^s(\d+)e(\d+)$/.exec(epRef ?? "");
+    const [t] = await kino.catalog.get(["t:" + animeId]);
+    noteSeen({ id: animeId, kind: t?.data?.kind === "movie" ? "m" : "s", ...m ? { season: +m[1], number: +m[2] } : {} });
+  } catch {
+  }
+  return out;
+}
+async function resolveStream(ref) {
   const parsed = parseRef(ref);
   const { animeId, alt } = parsed;
   const epRef = parsed.epRef ?? (await episodeKeys(animeId) ?? [])[0];

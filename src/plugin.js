@@ -9,6 +9,7 @@ import { isHomeTick, HOME_RETRY, nextHomeGen } from "./ui/home.js";
 import { sectionTree } from "./ui/section.js";
 import { menuView, fromOf } from "./ui/menu.js";
 import { exOf, results, exploreTree, EX_EVENTS, EX_MAX, PAGE_N } from "./explore.js";
+import { noteSeen } from "./data/seen.js";
 import { GENRES } from "./data/rows.js";
 import { shell } from "./ui/shell.js";
 
@@ -142,7 +143,19 @@ async function viaResolver(embed) {
   return { url: s.url, ...(Object.keys(headers).length ? { headers } : {}) };
 }
 
+/** Plays [ref] and, when it gave a stream (or a page for the resolver), notes it in the history ("Seguir viendo"). */
 export async function resolve(ref) {
+  const out = await resolveStream(ref);
+  try {
+    const { animeId, epRef } = parseRef(ref);
+    const m = /^s(\d+)e(\d+)$/.exec(epRef ?? "");
+    const [t] = await kino.catalog.get(["t:" + animeId]);
+    noteSeen({ id: animeId, kind: t?.data?.kind === "movie" ? "m" : "s", ...(m ? { season: +m[1], number: +m[2] } : {}) });
+  } catch { /* the history is a nicety: never fail a play for it */ }
+  return out;
+}
+
+async function resolveStream(ref) {
   const parsed = parseRef(ref);
   const { animeId, alt } = parsed;
   // A movie played by its own ref ("s:<id>"): its first episode.
