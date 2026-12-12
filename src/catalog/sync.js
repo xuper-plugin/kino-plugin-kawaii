@@ -94,14 +94,23 @@ async function fetchIndex() {
   throw Object.assign(new Error("fetchIndex: no valid index"), { code: "download_failed" });
 }
 
+/** The index kept in storage, or null. */
+export function readIndex() { return parse(kino.storage.get(K.index), null); }
+
+/** Reads the index now and keeps it. */
+export async function fetchIndexNow() {
+  const ix = await fetchIndex();
+  kino.storage.set(K.index, JSON.stringify(ix));
+  kino.storage.set(K.indexAt, String(Date.now()));
+  return ix;
+}
+
 async function ensureIndex(refreshDue) {
   const cached  = kino.storage.get(K.index);
   const cachedAt = Number(kino.storage.get(K.indexAt) ?? 0);
   const fresh = cached && !refreshDue && (Date.now() - cachedAt < INDEX_TTL_MS);
   if (fresh) return parse(cached, null);
-  const ix = await fetchIndex();
-  kino.storage.set(K.index, JSON.stringify(ix));
-  kino.storage.set(K.indexAt, String(Date.now()));
+  const ix = await fetchIndexNow();
   kino.storage.remove(K.refreshDue);
   return ix;
 }
