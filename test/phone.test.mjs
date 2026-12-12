@@ -56,15 +56,16 @@ test("phone: no data yet draws skeletons, never an empty screen", () => {
   assert.ok(find(tree, "heroSkeleton"));
 });
 
-test("while the catalog imports, a visible banner with a progress bar sits above the rows; gone once it is in", async () => {
+test("while the catalog downloads, a visible banner: percentage, bar and how many titles are in; gone once it is in", async () => {
   const data = await dataFrom(homeDoc());
-  const busy = homeView({ ...PHONE, state: { importing: true, importPct: 40 } }, data);
+  const busy = homeView({ ...PHONE, state: { importing: true, importPct: 40, importTitles: 1000, importTotal: 2397 } }, data);
   const banner = find(busy, "importing");
   assert.equal(banner.type, "Card");
-  const bar = nodes(banner).find((n) => n.type === "LinearProgressIndicator");
-  assert.equal(bar.value, 0.4);
-  assert.ok(nodes(banner).some((n) => n.type === "Text" && n.text === "Importando catálogo… 40 %"));
-  const upd = homeView({ ...PHONE, state: { updating: true, importPct: 60 } }, data);
-  assert.ok(nodes(find(upd, "importing")).some((n) => n.type === "Text" && n.text === "Actualizando catálogo… 60 %"));
+  assert.equal(nodes(banner).find((n) => n.type === "LinearProgressIndicator").value, 0.4);
+  const texts = nodes(banner).filter((n) => n.type === "Text").map((n) => n.text);
+  assert.ok(texts.includes("Descargando catálogo… 40 %"), texts.join(" | "));
+  assert.ok(texts.includes("1.000 de 2.397 títulos"), texts.join(" | "));
+  const upd = homeView({ ...PHONE, state: { updating: true, importPct: 60, importTitles: 1500, importTotal: 2397 } }, data);
+  assert.ok(nodes(find(upd, "importing")).some((n) => n.type === "Text" && n.text === "Descargando catálogo… 60 %"));
   assert.equal(find(homeView(PHONE, data), "importing"), undefined);
 });

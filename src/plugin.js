@@ -1,6 +1,6 @@
 // Entry de Kawaii: catálogo offline (kino.catalog) + servidores embed resueltos por el resolutor de xuper. La pantalla propia es
 // la de MegaVideo (src/ui/*), alimentada por el archivo home del generador (src/catalog/home.js) antes de que llegue el catálogo.
-import { step, status, getCatalogKey, markRefreshDue, readIndex, fetchIndexNow, getFacets, checkForUpdate, updateNow } from "./catalog/sync.js";
+import { step, status, getCatalogKey, markRefreshDue, readIndex, fetchIndexNow, getFacets, checkForUpdate, updateNow, getPartTitles, titlesAt } from "./catalog/sync.js";
 import { ensureHomeFile, readHomeFile, homeCard } from "./catalog/home.js";
 import { readHome, loadHome, homeStale } from "./data/home.js";
 import { img, isTitleRec, card, cards, homeFileCard, browseIds } from "./data/rows.js";
@@ -311,7 +311,9 @@ function gateView(state, timer) {
 function importFlags(progress) {
   const st = status();
   const p = Number.isFinite(progress) ? progress : st.progress || 0;
-  return { importing: !st.ready && st.usable && !st.updating, importPct: Math.min(99, Math.floor(p * 100)), updating: !!st.updating };
+  const counts = getPartTitles();
+  return { importing: !st.ready && st.usable && !st.updating, importPct: Math.min(99, Math.floor(p * 100)), updating: !!st.updating,
+    importTitles: titlesAt(p, counts), importTotal: counts.reduce((a, b) => a + b, 0) };
 }
 
 // Explorar: the facets of the catalog, filtered here; the page shows the first `n` as cards.

@@ -35,6 +35,7 @@ const K = {
   importHead: "kawaii:importHead",
   parts:      "kawaii:parts",
   indexStale: "kawaii:indexStale",
+  partTitles: "kawaii:partTitles",
 };
 const CHECK_EVERY_MS = 4 * 60 * 60 * 1000; // a usable catalog looks for a new one at most this often (the generator publishes every 3 h)
 
@@ -100,6 +101,20 @@ function applySummary(summary, drop = false) {
 export function getRecentS()  { return parse(kino.storage.get(K.recentS), []); }
 export function getGenres()   { return parse(kino.storage.get(K.genres), {}); }
 export function getFacets()   { return parse(kino.storage.get(K.facets), {}); }
+/** Each part's title count (from the index), for "N de M títulos". */
+export function getPartTitles() { const a = parse(kino.storage.get(K.partTitles), []); return Array.isArray(a) ? a.map((n) => Number(n) || 0) : []; }
+
+/** How many titles an import [progress] (0..1, parts done plus a fraction of the next) means, given each part's [counts]. */
+export function titlesAt(progress, counts) {
+  const n = counts.length;
+  if (!n) return 0;
+  const at = Math.max(0, Math.min(1, Number(progress) || 0)) * n;
+  const whole = Math.floor(at);
+  let sum = 0;
+  for (let i = 0; i < Math.min(whole, n); i++) sum += counts[i];
+  if (whole < n) sum += Math.round((at - whole) * counts[whole]);
+  return sum;
+}
 
 // ── Index ────────────────────────────────────────────────────────────────────
 
@@ -122,6 +137,7 @@ export async function fetchIndexNow() {
   kino.storage.set(K.index, JSON.stringify(ix));
   kino.storage.set(K.indexAt, String(Date.now()));
   kino.storage.set(K.parts, String(ix.base.parts.length)); // status() reads the count without parsing the whole index
+  kino.storage.set(K.partTitles, JSON.stringify(ix.base.parts.map((p) => Number(p.titles) || (Array.isArray(p.summary) ? p.summary.length : 0))));
   return ix;
 }
 

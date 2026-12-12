@@ -59,3 +59,11 @@ test("sin importFile: cada parte se baja, descifra y escribe por tramos hasta te
   assert.deepEqual(getFacets()["3"], ["s", ["accion"], 2026, "L"], "Explorar's facets come from the summaries");
   assert.equal(Object.keys(getFacets()).length, 3);
 });
+
+test("titlesAt: how many titles a progress means, from each part's count", async () => {
+  const { titlesAt } = await import("../src/catalog/sync.js");
+  assert.equal(titlesAt(0, [500, 500, 397]), 0);
+  assert.equal(titlesAt(2 / 3, [500, 500, 397]), 1000);
+  assert.equal(titlesAt(0.5, [500, 500, 397]), 750, "half of part 1 written");
+  assert.equal(titlesAt(1, [500, 500, 397]), 1397);
+});

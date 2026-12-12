@@ -87,7 +87,8 @@ var K2 = {
   seenIds: "kawaii:seenIds",
   importHead: "kawaii:importHead",
   parts: "kawaii:parts",
-  indexStale: "kawaii:indexStale"
+  indexStale: "kawaii:indexStale",
+  partTitles: "kawaii:partTitles"
 };
 var CHECK_EVERY_MS = 4 * 60 * 60 * 1e3;
 var INDEX_V2_URL = "https://github.com/xuper-plugin/kino-plugin-kawaii/releases/download/catalog/index-v2.json";
@@ -156,6 +157,20 @@ function getGenres() {
 function getFacets() {
   return parse(kino.storage.get(K2.facets), {});
 }
+function getPartTitles() {
+  const a = parse(kino.storage.get(K2.partTitles), []);
+  return Array.isArray(a) ? a.map((n) => Number(n) || 0) : [];
+}
+function titlesAt(progress, counts) {
+  const n = counts.length;
+  if (!n) return 0;
+  const at = Math.max(0, Math.min(1, Number(progress) || 0)) * n;
+  const whole = Math.floor(at);
+  let sum = 0;
+  for (let i = 0; i < Math.min(whole, n); i++) sum += counts[i];
+  if (whole < n) sum += Math.round((at - whole) * counts[whole]);
+  return sum;
+}
 async function fetchIndex() {
   for (const url of [INDEX_V2_URL, INDEX_V1_URL]) {
     const r = await kino.fetch(url, { timeoutMs: INDEX_TIMEOUT_MS });
@@ -173,6 +188,7 @@ async function fetchIndexNow() {
   kino.storage.set(K2.index, JSON.stringify(ix));
   kino.storage.set(K2.indexAt, String(Date.now()));
   kino.storage.set(K2.parts, String(ix.base.parts.length));
+  kino.storage.set(K2.partTitles, JSON.stringify(ix.base.parts.map((p) => Number(p.titles) || (Array.isArray(p.summary) ? p.summary.length : 0))));
   return ix;
 }
 async function ensureIndex(refreshDue) {
@@ -1142,18 +1158,26 @@ var railSkeleton = (n) => ({ type: "Column", key: "skel" + n, gap: 8, children: 
 ] });
 var sectionRoot = (state, section2, waiting = false) => ({ ...loadRoot(state, waiting), ...section2 === "home" ? {} : { onBack: "nav.home" } });
 var pctOf = (v) => Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+var thousands = (n, sep) => String(Math.max(0, Math.trunc(Number(n) || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, sep);
 var importingRows = (state) => {
   const busy = state && (state.importing || state.updating);
   if (!busy) return [];
   const pct = pctOf(state.importPct);
-  const es = state.importing ? `Importando cat\xE1logo\u2026 ${pct} %` : `Actualizando cat\xE1logo\u2026 ${pct} %`;
-  const en = state.importing ? `Importing catalog\u2026 ${pct} %` : `Updating catalog\u2026 ${pct} %`;
+  const total = Number(state.importTotal) || 0;
+  const done = Math.min(total, Number(state.importTitles) || 0);
   return [{ type: "Card", key: "importing", variant: "filled", children: [{ type: "Column", key: "importingIn", padding: 16, gap: 8, children: [
     { type: "Row", key: "importingHead", gap: 8, crossAxisAlignment: "center", children: [
       { type: "Icon", key: "importingIcon", name: "download", color: "primary" },
-      { type: "Text", key: "importingText", style: "label", bold: true, flex: 1, text: es, textEn: en }
+      { type: "Text", key: "importingText", style: "label", bold: true, flex: 1, text: `Descargando cat\xE1logo\u2026 ${pct} %`, textEn: `Downloading catalog\u2026 ${pct} %` }
     ] },
     { type: "LinearProgressIndicator", key: "importingBar", value: pct / 100 },
+    ...total ? [{
+      type: "Text",
+      key: "importingCount",
+      style: "label",
+      text: `${thousands(done, ".")} de ${thousands(total, ".")} t\xEDtulos`,
+      textEn: `${thousands(done, ",")} of ${thousands(total, ",")} titles`
+    }] : [],
     {
       type: "Text",
       key: "importingHint",
@@ -1817,7 +1841,14 @@ function gateView(state, timer) {
 function importFlags(progress) {
   const st = status();
   const p = Number.isFinite(progress) ? progress : st.progress || 0;
-  return { importing: !st.ready && st.usable && !st.updating, importPct: Math.min(99, Math.floor(p * 100)), updating: !!st.updating };
+  const counts = getPartTitles();
+  return {
+    importing: !st.ready && st.usable && !st.updating,
+    importPct: Math.min(99, Math.floor(p * 100)),
+    updating: !!st.updating,
+    importTitles: titlesAt(p, counts),
+    importTotal: counts.reduce((a, b) => a + b, 0)
+  };
 }
 var exGenres = () => GENRES.map(([slug2]) => slug2);
 var exState = (state) => exOf(state && state.ex, exGenres());

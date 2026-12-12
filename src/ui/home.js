@@ -36,19 +36,24 @@ const pctOf = (v) => Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
  * The discreet line on top: "Importando catálogo… N %" while the rest of the base is still coming in (`state.importing`), else
  * "Actualizando catálogo…" while the Reload button's changes are being applied (`state.updating`); `[]` when neither.
  */
+/** 2397 -> "2.397" (Spanish) / "2,397" (English). */
+const thousands = (n, sep) => String(Math.max(0, Math.trunc(Number(n) || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, sep);
+
 export const importingRows = (state) => {
   const busy = state && (state.importing || state.updating);
   if (!busy) return [];
   const pct = pctOf(state.importPct);
-  const es = state.importing ? `Importando catálogo… ${pct} %` : `Actualizando catálogo… ${pct} %`;
-  const en = state.importing ? `Importing catalog… ${pct} %` : `Updating catalog… ${pct} %`;
-  // a banner the person sees (the owner's ask): what is coming in, how far, a bar; it goes once the catalog is in
+  const total = Number(state.importTotal) || 0;
+  const done = Math.min(total, Number(state.importTitles) || 0);
+  // a banner the person sees (the owner's ask): what is coming in, how far, a bar, how many titles; it goes once the catalog is in
   return [{ type: "Card", key: "importing", variant: "filled", children: [{ type: "Column", key: "importingIn", padding: 16, gap: 8, children: [
     { type: "Row", key: "importingHead", gap: 8, crossAxisAlignment: "center", children: [
       { type: "Icon", key: "importingIcon", name: "download", color: "primary" },
-      { type: "Text", key: "importingText", style: "label", bold: true, flex: 1, text: es, textEn: en },
+      { type: "Text", key: "importingText", style: "label", bold: true, flex: 1, text: `Descargando catálogo… ${pct} %`, textEn: `Downloading catalog… ${pct} %` },
     ] },
     { type: "LinearProgressIndicator", key: "importingBar", value: pct / 100 },
+    ...(total ? [{ type: "Text", key: "importingCount", style: "label",
+      text: `${thousands(done, ".")} de ${thousands(total, ".")} títulos`, textEn: `${thousands(done, ",")} of ${thousands(total, ",")} titles` }] : []),
     { type: "Text", key: "importingHint", style: "caption", color: "muted",
       text: "Ya puedes ver lo que está en pantalla; el resto llega solo.", textEn: "You can watch what is on screen already; the rest comes in by itself." },
   ] }] }];
