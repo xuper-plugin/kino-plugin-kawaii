@@ -1494,7 +1494,6 @@ function exploreTree({ ex, genres, items, total, now = Date.now(), ctx }) {
 // src/paywall.js
 var KOFI = "https://ko-fi.com/xuperplugins";
 var CAFECITO = "https://cafecito.app/xuperpluginx";
-var BLOCKED = { es: "Abre Kawaii Animes desde el men\xFA de Kino para empezar.", en: "Open Kawaii Animes from Kino's menu to start." };
 var isEs = () => {
   try {
     return !/^en/i.test(String(kino.lang || ""));
@@ -1733,7 +1732,6 @@ async function viaResolver(embed, s0 = { url: embed }) {
   return { url: s.url, ...Object.keys(headers).length ? { headers } : {} };
 }
 async function resolve(ref) {
-  if (!isSupporter()) throw kino.error("permission_denied", "Kawaii opens from its screen first", { userMessage: isEs() ? BLOCKED.es : BLOCKED.en });
   const out = await resolveStream(ref);
   try {
     const { animeId, epRef } = parseRef(ref);

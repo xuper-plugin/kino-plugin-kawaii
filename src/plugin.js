@@ -13,7 +13,7 @@ import { noteSeen } from "./data/seen.js";
 import { tmdbIdOf, seasonEpisodes } from "./tmdb.js";
 
 const TMDB_BUDGET_MS = 6000; // what an episode list may spend asking TMDB (Kino caches its answers)
-import { isSupporter, enter, paywallView, isEs, BLOCKED, KOFI, CAFECITO } from "./paywall.js";
+import { isSupporter, enter, paywallView, isEs, KOFI, CAFECITO } from "./paywall.js";
 import { GENRES } from "./data/rows.js";
 import { nameOf } from "./genres.js";
 /** A title's genre names (the catalog keeps slugs: "ciencia-ficcion" → "Ciencia ficción"). */
@@ -209,7 +209,7 @@ async function viaResolver(embed, s0 = { url: embed }) {
 
 /** Plays [ref] and, when it gave a stream (or a page for the resolver), notes it in the history ("Seguir viendo"). */
 export async function resolve(ref) {
-  if (!isSupporter()) throw kino.error("permission_denied", "Kawaii opens from its screen first", { userMessage: isEs() ? BLOCKED.es : BLOCKED.en });
+  // No welcome gate here: a title opened from Kino's own pages (Continuar viendo, other plugins) plays right away.
   const out = await resolveStream(ref);
   try {
     const { animeId, epRef } = parseRef(ref);

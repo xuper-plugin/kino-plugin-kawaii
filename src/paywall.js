@@ -2,7 +2,6 @@
 // The first visit shows it once; "Ingresar" stores kino.storage "supporter" = { at } and opens Kawaii.
 export const KOFI = "https://ko-fi.com/xuperplugins";
 export const CAFECITO = "https://cafecito.app/xuperpluginx";
-export const BLOCKED = { es: "Abre Kawaii Animes desde el menú de Kino para empezar.", en: "Open Kawaii Animes from Kino's menu to start." };
 
 /** The app's language is Spanish (anything but English). */
 export const isEs = () => { try { return !/^en/i.test(String(kino.lang || "")); } catch { return true; } };
