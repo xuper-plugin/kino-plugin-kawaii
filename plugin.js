@@ -1571,6 +1571,199 @@ function paywallView(ctx) {
   };
 }
 
+// src/telegram.js
+var CONFIG_URL = "https://raw.githubusercontent.com/xuper-plugin/kino-assets/main/config.json";
+var TG_URL = "https://t.me/Kinoapptv";
+var IMG_TV = "https://raw.githubusercontent.com/xuper-plugin/kino-assets/main/telegram/welcome-tv.jpg";
+var IMG_PHONE = "https://raw.githubusercontent.com/xuper-plugin/kino-assets/main/telegram/welcome-phone.jpg";
+var KEY4 = "tgSeen";
+var CFG_KEY = "tgConfig";
+var CFG_TTL_MS = 5 * 60 * 1e3;
+var CFG_TIMEOUT_MS = 8e3;
+var CFG_RETRY_MS = 60 * 1e3;
+var host = (k) => k || globalThis.kino;
+var isHttps = (s) => typeof s === "string" && s.length <= 2048 && /^https:\/\/[^\s/]+\.[^\s/]+\/\S*$/.test(s);
+var isTgUrl = (s) => isHttps(s) && (s.startsWith("https://t.me/") || s.startsWith("https://telegram.me/"));
+function tgParse(t) {
+  if (!t || typeof t !== "object" || Array.isArray(t)) return null;
+  if (!isTgUrl(t.url) || !isHttps(t.imageTv) || !isHttps(t.imagePhone)) return null;
+  if (!Number.isInteger(t.welcomeVersion) || t.welcomeVersion < 1) return null;
+  const exclude = t.exclude === void 0 ? [] : t.exclude;
+  if (!Array.isArray(exclude) || !exclude.every((x) => typeof x === "string")) return null;
+  return {
+    enabled: t.enabled === true,
+    welcome: t.welcome === true,
+    button: t.button === true,
+    welcomeVersion: t.welcomeVersion,
+    url: t.url,
+    imageTv: t.imageTv,
+    imagePhone: t.imagePhone,
+    exclude
+  };
+}
+var readCache = (k) => {
+  try {
+    const o = JSON.parse(host(k).storage.get(CFG_KEY) || "null");
+    return o && typeof o === "object" && Number.isFinite(o.at) ? o : null;
+  } catch (_) {
+    return null;
+  }
+};
+async function tgLoad(k) {
+  const now = Date.now();
+  const kept = readCache(k);
+  if (kept && kept.cfg && now - kept.at >= 0 && now - kept.at < CFG_TTL_MS) return tgParse(kept.cfg);
+  if (kept && Number.isFinite(kept.failAt) && now - kept.failAt >= 0 && now - kept.failAt < CFG_RETRY_MS) return kept.cfg ? tgParse(kept.cfg) : null;
+  try {
+    const r = await host(k).fetch(CONFIG_URL, { timeoutMs: CFG_TIMEOUT_MS });
+    if (!r || !r.ok) throw new Error("config " + (r && r.status));
+    let o = null;
+    try {
+      o = JSON.parse(await r.text());
+    } catch (_) {
+      o = null;
+    }
+    const cfg = tgParse(o && o.telegram);
+    try {
+      host(k).storage.set(CFG_KEY, JSON.stringify({ at: now, cfg }));
+    } catch (_) {
+    }
+    return cfg;
+  } catch (_) {
+    const cfg = kept && kept.cfg ? tgParse(kept.cfg) : null;
+    try {
+      host(k).storage.set(CFG_KEY, JSON.stringify({ at: kept && kept.cfg ? kept.at : 0, cfg, failAt: now }));
+    } catch (_2) {
+    }
+    return cfg;
+  }
+}
+function tgShouldWelcome(cfg, k) {
+  if (!cfg) return false;
+  try {
+    const o = JSON.parse(host(k).storage.get(KEY4) || "null");
+    const v = o && Number.isInteger(o.v) ? o.v : o ? 0 : -1;
+    return v < cfg.welcomeVersion;
+  } catch (_) {
+    return false;
+  }
+}
+function tgMarkWelcomed(v, k) {
+  try {
+    host(k).storage.set(KEY4, JSON.stringify({ at: Date.now(), v }));
+  } catch (_) {
+  }
+}
+function tgPlainHome(ev) {
+  const r = ev && ev.route;
+  return !r || (r.name == null || r.name === "main") && !(r.args && typeof r.args === "object" && Object.keys(r.args).length);
+}
+async function tgOpen(answer, ev, { id, allowWelcome = true, kino: k } = {}) {
+  const base = answer && typeof answer === "object" ? answer : {};
+  let tg = null;
+  try {
+    const cfg = typeof id === "string" && id ? await tgLoad(k) : null;
+    if (cfg && cfg.enabled && !cfg.exclude.includes(id)) {
+      const welcome = !!allowWelcome && cfg.welcome && tgShouldWelcome(cfg, k);
+      const tv = !!ev && ev.device === "tv";
+      tg = { fab: cfg.button, welcome, url: cfg.url, img: tv ? cfg.imageTv : cfg.imagePhone };
+    }
+  } catch (_) {
+    tg = null;
+  }
+  return { ...base, state: { ...base.state || {}, tg } };
+}
+var tgOf = (ctx) => {
+  const t = ctx && ctx.state && ctx.state.tg;
+  return t && typeof t === "object" && isTgUrl(t.url) && isHttps(t.img) ? t : null;
+};
+var LINK_TITLE = { es: "Vas a salir al grupo de Telegram oficial de Kino", en: "You will go to Kino's official Telegram group" };
+var goUrl = (url, lang) => ({ go: { url: { href: url, title: lang === "en" ? LINK_TITLE.en : LINK_TITLE.es } } });
+var JOIN = { event: "tgJoin", arg: "join" };
+var CLOSE = { event: "tgJoin", arg: "close" };
+function tgWelcomeView(ctx) {
+  const tv = !!ctx && ctx.device === "tv";
+  const t = tgOf(ctx);
+  const image = {
+    type: "Image",
+    key: "tgWelcomeImage",
+    url: t ? t.img : tv ? IMG_TV : IMG_PHONE,
+    aspect: tv ? "16:9" : "3:4",
+    fit: "contain",
+    alt: "\xDAnete a Kino en Telegram",
+    altEn: "Join Kino on Telegram"
+  };
+  const picture = tv ? { ...image, maxWidth: 560 } : { type: "Card", key: "tgWelcomeCard", flush: true, maxWidth: 400, onTap: JOIN, children: [image] };
+  const close = {
+    type: tv ? "ElevatedButton" : "Button",
+    ...tv ? {} : { variant: "secondary" },
+    key: "tgClose",
+    icon: "arrow_forward",
+    labelText: "Continuar",
+    labelTextEn: "Continue",
+    onPressed: CLOSE,
+    ...tv ? { autofocus: true } : {}
+  };
+  const corner = {
+    type: "IconButton",
+    key: "tgCloseX",
+    icon: "close",
+    labelText: "Cerrar",
+    labelTextEn: "Close",
+    onPressed: CLOSE,
+    positioned: { top: 8, right: 8 }
+  };
+  const framed = { type: "Stack", key: "tgWelcomeFrame", children: [picture, corner] };
+  const buttons = tv ? [close] : [{ type: "ElevatedButton", key: "tgJoinButton", icon: "send", labelText: "Unirme", labelTextEn: "Join", onPressed: JOIN }, close];
+  return { type: "SingleChildScrollView", key: "tgWelcome", flex: 1, children: [{
+    type: "Column",
+    key: "tgWelcomeColumn",
+    padding: { compact: 16, expanded: 24 },
+    gap: 16,
+    crossAxisAlignment: "center",
+    children: [
+      framed,
+      { type: "Row", key: "tgWelcomeButtons", gap: 12, mainAxisAlignment: "center", children: buttons }
+    ]
+  }] };
+}
+function tgFab(ctx) {
+  const t = tgOf(ctx);
+  return { type: "FloatingActionButton", key: "tgFab", icon: "send", labelText: "Telegram", labelTextEn: "Telegram", onPressed: goUrl(t ? t.url : TG_URL, ctx && ctx.lang) };
+}
+function tgHandle(event, k) {
+  const name = event && (event.name != null ? event.name : event.event);
+  if (name !== "tgJoin") return null;
+  const t = tgOf(event);
+  if (!t) return null;
+  const closing = event.arg === "close";
+  if (!closing && !t.welcome) return goUrl(t.url, event.lang);
+  const kept = readCache(k);
+  const cfg = kept && tgParse(kept.cfg);
+  if (cfg) tgMarkWelcomed(cfg.welcomeVersion, k);
+  const state = { state: { tg: { ...t, welcome: false } } };
+  return closing ? state : { ...goUrl(t.url, event.lang), ...state };
+}
+function tgDecorate(tree, ctx) {
+  const t = tgOf(ctx);
+  if (!t || !t.fab && !t.welcome || !tree || typeof tree !== "object") return tree;
+  if (t.welcome) {
+    return {
+      type: "Scaffold",
+      ...tree.type === "Scaffold" && tree.appBar ? { appBar: tree.appBar } : {},
+      ...tree.every ? { every: tree.every } : {},
+      body: tgWelcomeView(ctx)
+    };
+  }
+  if (tree.type !== "Scaffold") {
+    if (Array.isArray(tree.children)) {
+      return tree.children.some((n) => n && n.type === "FloatingActionButton") ? tree : { ...tree, children: [...tree.children, tgFab(ctx)] };
+    }
+    return tgDecorate({ type: "Scaffold", body: tree }, ctx);
+  }
+  return tree.floatingActionButton ? tree : { ...tree, floatingActionButton: tgFab(ctx) };
+}
+
 // src/plugin.js
 var TMDB_BUDGET_MS = 6e3;
 var genreNames = (g) => Array.isArray(g) && g.length ? g.map((x) => nameOf(x, true)) : void 0;
@@ -1887,6 +2080,7 @@ async function screen(arg) {
   const timer = { ms: 1e3, event: syncEvent(state) };
   if (!readHomeFile() && !st.usable) return gateView(state, timer);
   let tree;
+  let onHome = false;
   if (route === "settings") tree = settingsView(c);
   else if (route === "explore") tree = await exView(c);
   else {
@@ -1896,8 +2090,10 @@ async function screen(arg) {
       const data = readHome();
       const stale = !data || !state.homeLoad && !state.homeFailed && homeStale();
       tree = sectionTree(stale && data ? { ...c, state: { ...state, homeLoad: true } } : c, data, section2);
+      onHome = section2 === "home";
     }
   }
+  if (onHome) tree = tgDecorate(tree, c);
   if (st.ready || !tree || typeof tree !== "object") return tree;
   const std = tree.every ? [].concat(tree.every) : [];
   return { ...tree, every: [...std, timer] };
@@ -1983,7 +2179,10 @@ async function screenEvent(ev) {
         if (!isSupporter()) enter();
         return { state: { ready: true, homeLoad: true } };
       case "open":
-        return isSupporter() ? {} : { state: {}, focus: "pwEnter" };
+        if (!isSupporter()) return { state: {}, focus: "pwEnter" };
+        return tgOpen({}, ev, { id: "kawaii", allowWelcome: (!!readHomeFile() || status().usable) && tgPlainHome(ev) });
+      case "tgJoin":
+        return tgHandle(ev);
       case "download":
         return { state: { syncing: true, syncFailed: false, syncGen: gen2(state) + 1 } };
       case "openSettings":

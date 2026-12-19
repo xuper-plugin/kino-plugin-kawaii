@@ -1,7 +1,7 @@
 {
   "id": "kawaii",
   "name": "Kawaii Animes",
-  "version": "0.1.17",
+  "version": "0.2.0",
   "apiVersion": 37,
   "entry": "plugin.js",
   "icon": "icon.png",
@@ -27,7 +27,8 @@
     "github.com",
     "release-assets.githubusercontent.com",
     "objects.githubusercontent.com",
-    "image.tmdb.org"
+    "image.tmdb.org",
+    "raw.githubusercontent.com"
   ],
   "streamHosts": "any",
   "section": {
@@ -90,6 +91,6 @@
   },
   "signature": {
     "authorKey": "6693946bd5c56196960959c4b9665fad5094374bcb85ddb282f8bf762c835263",
-    "value": "dcd2a7679991a119da6f773f798fc1ec8b939e560c68b1fe961c0877dc0e991754263b879f72d10d7a8e22b2f2ec8e802daa22278805dff3272429da73ac0308"
+    "value": "57dc2b37e41d91ad6d593ec702fe5eb5e132c76049f05edb7c7156b1642bd5d64b886d7e9c296223a307b4c072c21830b45b9559594c3efe2300035fc00d1405"
   }
 }

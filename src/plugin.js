@@ -19,6 +19,7 @@ import { nameOf } from "./genres.js";
 /** A title's genre names (the catalog keeps slugs: "ciencia-ficcion" → "Ciencia ficción"). */
 const genreNames = (g) => (Array.isArray(g) && g.length ? g.map((x) => nameOf(x, true)) : undefined);
 import { shell } from "./ui/shell.js";
+import { tgOpen, tgPlainHome, tgDecorate, tgHandle } from "./telegram.js";
 
 const PAGE = 20;
 
@@ -354,6 +355,7 @@ export async function screen(arg) {
   // Nothing to draw yet (no home file, no catalog): the gate, whose ticks bring the home file first.
   if (!readHomeFile() && !st.usable) return gateView(state, timer);
   let tree;
+  let onHome = false;
   if (route === "settings") tree = settingsView(c);
   else if (route === "explore") tree = await exView(c);
   else {
@@ -364,8 +366,11 @@ export async function screen(arg) {
       // the data is older than what it was read from: the screen asks for it again, once (not after a failed read: its Retry banner is there)
       const stale = !data || (!state.homeLoad && !state.homeFailed && homeStale());
       tree = sectionTree(stale && data ? { ...c, state: { ...state, homeLoad: true } } : c, data, section);
+      onHome = section === "home";
     }
   }
+  // Telegram (owner's switch, src/telegram.js): the floating button and the welcome pop-up on the home section only
+  if (onHome) tree = tgDecorate(tree, c);
   // The import goes on behind the screen: its timer while it runs.
   if (st.ready || !tree || typeof tree !== "object") return tree;
   const std = tree.every ? [].concat(tree.every) : [];
@@ -440,7 +445,11 @@ export async function screenEvent(ev) {
         if (!isSupporter()) enter();
         return { state: { ready: true, homeLoad: true } };
       case "open": // the TV opens the welcome on Ingresar, not on the Close
-        return isSupporter() ? {} : { state: {}, focus: "pwEnter" };
+        // The owner's Telegram switch: its welcome only over the drawn home on a plain opening (never under the paywall or the gate)
+        if (!isSupporter()) return { state: {}, focus: "pwEnter" };
+        return tgOpen({}, ev, { id: "kawaii", allowWelcome: (!!readHomeFile() || status().usable) && tgPlainHome(ev) });
+      case "tgJoin": // the Telegram welcome's picture or Join
+        return tgHandle(ev);
       case "download": // Retry: a new timer name, so a timer Kino switched off ticks again
         return { state: { syncing: true, syncFailed: false, syncGen: gen(state) + 1 } };
       case "openSettings":
